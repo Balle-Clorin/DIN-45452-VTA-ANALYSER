@@ -244,7 +244,7 @@ if len(band_angles) != res['n_bands']:
 
 fig = plot_results(res, plot_title="DIN 45 452 \u2014 VTA Intermodulation Curve",
                     description=description, wav_name=uploaded.name)
-st.pyplot(fig, use_container_width=True)
+st.pyplot(fig, width='stretch')
 
 with st.expander("Per-band measurement table"):
     st.dataframe(
@@ -258,7 +258,7 @@ with st.expander("Per-band measurement table"):
             "rel R (dB)":    round(r["rel_R"], 1),
             "rel avg (dB)":  round(r["rel_avg"], 1),
         } for r in res["results"]],
-        use_container_width=True, hide_index=True,
+        width='stretch', hide_index=True,
     )
 
 with st.expander("Analysis log"):

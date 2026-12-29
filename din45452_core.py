@@ -4,11 +4,17 @@ DIN 45 452 — VTA Analyser (core engine)
 Measures Vertical Tracking Angle (VTA) using the DIN 45 452 Part II test
 record bands A8-A14 (370 Hz + 630 Hz tones, 1 kHz sum IM product).
 
-Ported from din_45452_vta_analyzer_R7.py — includes:
-  - zero-padded FFT peak finding for finer frequency resolution
-  - global (full-file) 370 Hz reference used as the actual denominator
-    for every band's IM ratio, eliminating per-band scalloping/window-
-    length variance
+Ported from din_45452_vta_analyzer_R7.py -- includes:
+  - zero-padded FFT analysis for finer frequency resolution (capped in
+    length so long recordings do not exhaust memory)
+  - ONE fixed 370 Hz reference per channel (median of the per-band levels,
+    measured on active band audio only -- never across the silent gaps or
+    across bands) used as the denominator for every band's IM ratio,
+    eliminating per-band window-length variance
+  - levels measured as total spectral energy inside the search window
+    (AMP_METHOD = 'energy'), which is immune to wow/flutter smearing of the
+    line. Set AMP_METHOD = 'peak' (or analyse(amp_method='peak')) for the
+    old bin-maximum behaviour of R7/R8.
 """
 
 import numpy as np
@@ -28,11 +34,23 @@ DEFAULT_MIN_BAND_DURATION = 3.0
 DEFAULT_SKIP_EDGES  = 0.5
 DEFAULT_CHANNEL     = 'both'   # 'L', 'R', or 'both'
 ZERO_PAD            = 4        # zero-padding factor for FFT resolution
+AMP_METHOD          = 'energy' # 'energy' (smear-immune) or 'peak' (bin maximum, as R7/R8)
+MAX_FFT             = 2**24    # cap on padded FFT length (memory guard, ~16.8 M points)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _pad_len(n: int, zero_pad: int, max_fft: int = MAX_FFT) -> int:
+    """Zero-padded FFT length: an integer multiple (1..zero_pad) of the
+    signal length, reduced only when the padded size would exceed max_fft.
+    Long (full-file) inputs already have very fine bin spacing, so padding
+    them 4x only costs memory (GBs on a long recording). Integer multiples
+    keep the original FFT bin grid as a subset, so results stay comparable."""
+    k = max(1, min(zero_pad, max_fft // max(n, 1)))
+    return int(n * k)
+
 
 def peak_centroid(segment: np.ndarray, fc: float, bw: float, fs: float,
                    zero_pad: int = ZERO_PAD) -> float:
@@ -41,7 +59,7 @@ def peak_centroid(segment: np.ndarray, fc: float, bw: float, fs: float,
     refinement, in dBFS. Ported from R7.
     """
     N     = len(segment)
-    pad   = int(N * zero_pad)
+    pad   = _pad_len(N, zero_pad)
     win   = np.hanning(N)
     spec  = np.abs(np.fft.rfft(segment * win, n=pad)) * 2 / N
     freqs = np.fft.rfftfreq(pad, 1.0 / fs)
@@ -62,6 +80,31 @@ def peak_centroid(segment: np.ndarray, fc: float, bw: float, fs: float,
 peak_db = peak_centroid
 
 
+def band_level_energy(segment: np.ndarray, fc: float, bw: float, fs: float,
+                      zero_pad: int = ZERO_PAD) -> float:
+    """
+    Level of the component near fc in dBFS, from the TOTAL spectral energy
+    inside +-bw/2 (Parseval), expressed in the same units as peak_centroid()
+    (identical for a pure steady tone).
+
+    Unlike a bin-maximum, this does not depend on how wow/flutter smears the
+    line (a smeared line is lower and wider but carries the same energy) nor
+    on where the tone falls between FFT bins, so band-to-band and
+    tone-to-product comparisons are not biased by speed instability.
+    """
+    N     = len(segment)
+    pad   = _pad_len(N, zero_pad)
+    k     = pad / N                                   # effective padding factor
+    spec  = np.abs(np.fft.rfft(segment * np.hanning(N), n=pad)) * 2 / N
+    freqs = np.fft.rfftfreq(pad, 1.0 / fs)
+    mask  = (freqs >= fc - bw / 2) & (freqs <= fc + bw / 2)
+    if not np.any(mask):
+        return -120.0
+    # Hann window: sum(spec^2) over the line = peak^2 * ENBW(1.5 bins) * k
+    amp = np.sqrt((2.0 / (3.0 * k)) * np.sum(spec[mask] ** 2))
+    return float(20 * np.log10(amp + 1e-12))
+
+
 def find_actual_freq(audio: np.ndarray, fs: float, f_nom: float,
                       search_pct: float = 0.05,
                       zero_pad: int = ZERO_PAD) -> float:
@@ -70,7 +113,7 @@ def find_actual_freq(audio: np.ndarray, fs: float, f_nom: float,
     -3 dB centroid refinement (corrects for turntable speed error).
     """
     N     = len(audio)
-    pad   = int(N * zero_pad)
+    pad   = _pad_len(N, zero_pad)
     bw    = f_nom * search_pct * 2
     spec  = np.abs(np.fft.rfft(audio * np.hanning(N), n=pad))
     freqs = np.fft.rfftfreq(pad, 1.0 / fs)
@@ -199,6 +242,7 @@ def analyse(audio_path_or_buffer,
             min_band_duration=DEFAULT_MIN_BAND_DURATION,
             skip_edges=DEFAULT_SKIP_EDGES,
             channel=DEFAULT_CHANNEL,
+            amp_method=AMP_METHOD,
             log=None) -> dict:
     """
     Load WAV (path or file-like/buffer), detect bands, measure IM, and
@@ -212,9 +256,9 @@ def analyse(audio_path_or_buffer,
     band_angles = list(band_angles) if band_angles is not None else list(DEFAULT_BAND_ANGLES)
 
     # ── Load ──────────────────────────────────────────────────────────────
-    data, fs = sf.read(audio_path_or_buffer, always_2d=True)
+    data, fs = sf.read(audio_path_or_buffer, always_2d=True, dtype='float32')
     n_ch     = data.shape[1]
-    data     = data / (np.max(np.abs(data)) + 1e-12)
+    data    /= (max(float(data.max()), -float(data.min())) + 1e-12)   # in place, no copy
 
     _log(f"Sample rate: {fs} Hz")
     _log(f"Duration   : {data.shape[0]/fs:.1f} s")
@@ -246,16 +290,17 @@ def analyse(audio_path_or_buffer,
 
     n_bands = min(len(bands), len(band_angles))
 
-    # ── Global 370 Hz reference — measured once from the full signal ──────
-    BW_TONE = 25.0
-    BW_SUM  = 30.0
+    # Search windows are centred on the ACTUAL tone / sum frequencies found
+    # above. Their width must also hold the line as smeared by wow/flutter,
+    # which grows in proportion to frequency (5 kHz is smeared ~5x wider
+    # than 1 kHz), so it scales with frequency: 2 % of f, never below the
+    # original 25 / 30 Hz.
+    BW_TONE = max(25.0, 0.02 * f_low)
+    BW_SUM  = max(30.0, 0.02 * f_sum)
+    level   = band_level_energy if amp_method == 'energy' else peak_centroid
+    _log(f"Amplitude method: {amp_method}  (search windows: tones {BW_TONE:.0f} Hz, sum {BW_SUM:.0f} Hz)")
 
-    f370_ref_L = peak_centroid(data[:, 0], f_low, BW_TONE, fs)
-    f370_ref_R = peak_centroid(data[:, min(1, n_ch - 1)], f_low, BW_TONE, fs)
-    _log(f"Global 370 Hz reference (full file): "
-         f"L={f370_ref_L:.2f} dBFS, R={f370_ref_R:.2f} dBFS")
-
-    # ── Measure IM in each band, against the GLOBAL reference ─────────────
+    # ── Pass 1: measure 370 Hz and 1 kHz levels inside each active band ────
     results = []
     for i in range(n_bands):
         t0, t1 = bands[i]
@@ -273,20 +318,34 @@ def analyse(audio_path_or_buffer,
             else:
                 seg = data[s0:s1, ch_idx]
 
-            f370_ref = f370_ref_L if ch_name == 'L' else f370_ref_R
-            f370     = peak_centroid(seg, f_low, BW_TONE, fs)   # diagnostic only
-            f1k      = peak_centroid(seg, f_sum, BW_SUM,  fs)
-            rel      = f1k - f370_ref   # IM re GLOBAL reference
+            row[f'f370_{ch_name}'] = level(seg, f_low, BW_TONE, fs)
+            row[f'f1k_{ch_name}']  = level(seg, f_sum, BW_SUM,  fs)
 
-            row[f'f370_{ch_name}'] = f370
-            row[f'f1k_{ch_name}']  = f1k
-            row[f'rel_{ch_name}']  = rel
-
-        row['rel_avg'] = (row['rel_L'] + row['rel_R']) / 2
         results.append(row)
 
     if not results:
         raise RuntimeError("No valid bands found - check audio file and settings.")
+
+    # ── Pass 2: one fixed 370 Hz reference per channel ─────────────────────
+    # The test tone is cut at constant velocity in every band, so a single
+    # reference is used as the denominator for all bands (a per-band
+    # denominator would inject its own measurement noise into the IM curve
+    # and into the A/(A+B) interpolation).
+    # It is measured on the ACTIVE band audio only (never across the silent
+    # gaps or across bands, where the tone phase is unrelated) and combined
+    # with a median of the linear amplitudes, so one odd band cannot skew it.
+    ref_db = {}
+    for ch_name in ('L', 'R'):
+        lin = np.array([10 ** (r[f'f370_{ch_name}'] / 20) for r in results])
+        ref_db[ch_name] = float(20 * np.log10(np.median(lin)))
+        spread = float(20 * np.log10(lin.max() / lin.min()))
+        _log(f"370 Hz reference {ch_name}: {ref_db[ch_name]:.2f} dBFS "
+             f"(median of {len(lin)} bands, band-to-band spread {spread:.2f} dB)")
+
+    for row in results:
+        for ch_name in ('L', 'R'):
+            row[f'rel_{ch_name}'] = row[f'f1k_{ch_name}'] - ref_db[ch_name]
+        row['rel_avg'] = (row['rel_L'] + row['rel_R']) / 2
 
     angles  = np.array([r['angle']   for r in results])
     rel_L   = np.array([r['rel_L']   for r in results])
