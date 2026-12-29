@@ -106,26 +106,42 @@ def band_level_energy(segment: np.ndarray, fc: float, bw: float, fs: float,
 
 
 def find_actual_freq(audio: np.ndarray, fs: float, f_nom: float,
-                      search_pct: float = 0.05,
-                      zero_pad: int = ZERO_PAD) -> float:
+                     search_pct: float = 0.05, nfft: int = 2**20) -> float:
     """
-    Find actual peak frequency near f_nom using zero-padded FFT +
-    -3 dB centroid refinement (corrects for turntable speed error).
-    """
-    N     = len(audio)
-    pad   = _pad_len(N, zero_pad)
-    bw    = f_nom * search_pct * 2
-    spec  = np.abs(np.fft.rfft(audio * np.hanning(N), n=pad))
-    freqs = np.fft.rfftfreq(pad, 1.0 / fs)
+    Find the actual tone frequency near f_nom (corrects turntable speed).
 
-    mask = (freqs >= f_nom - bw / 2) & (freqs <= f_nom + bw / 2)
+    Uses an averaged power spectrum (Welch-style, Hann, 50 % overlap) built
+    from chunks of at most `nfft` samples, summed over all channels, followed
+    by a -3 dB centroid refinement of the peak. Memory use is a few MB
+    regardless of file length (a single FFT over a multi-minute, high-rate
+    file needs GBs), and summing channel POWER means tones in anti-phase
+    between L and R (vertical modulation) cannot cancel.
+    """
+    a = audio if audio.ndim == 2 else audio[:, None]
+    N = a.shape[0]
+    nfft = int(min(nfft, 2 ** int(np.floor(np.log2(max(N, 1024))))))
+    if N < nfft:                                   # very short input
+        nfft = N
+    bw    = f_nom * search_pct * 2
+    freqs = np.fft.rfftfreq(nfft, 1.0 / fs)
+    mask  = (freqs >= f_nom - bw / 2) & (freqs <= f_nom + bw / 2)
     if not np.any(mask):
         return f_nom
+    win, hop = np.hanning(nfft), max(nfft // 2, 1)
 
-    idx0     = int(np.nonzero(mask)[0][np.argmax(spec[mask])])
+    power, n_chunks = np.zeros(int(mask.sum())), 0
+    for start in range(0, max(N - nfft, 0) + 1, hop):
+        for ch in range(a.shape[1]):
+            seg = a[start:start + nfft, ch].astype(np.float64) * win
+            power += np.abs(np.fft.rfft(seg)[mask]) ** 2
+        n_chunks += 1
+    spec = np.sqrt(power / max(n_chunks, 1))       # RMS amplitude spectrum
+    fsel = freqs[mask]
+
+    idx0     = int(np.argmax(spec))
     peak_amp = spec[idx0]
     if peak_amp <= 0:
-        return float(freqs[idx0])
+        return float(fsel[idx0])
 
     threshold = peak_amp * 10 ** (-3.0 / 20)
     lo, hi = idx0, idx0
@@ -133,12 +149,11 @@ def find_actual_freq(audio: np.ndarray, fs: float, f_nom: float,
         lo -= 1
     while hi < len(spec) - 1 and spec[hi + 1] >= threshold:
         hi += 1
-
     weights = spec[lo:hi + 1]
     w_sum   = weights.sum()
     if w_sum > 0:
-        return float(np.dot(freqs[lo:hi + 1], weights) / w_sum)
-    return float(freqs[idx0])
+        return float(np.dot(fsel[lo:hi + 1], weights) / w_sum)
+    return float(fsel[idx0])
 
 
 def detect_bands(audio: np.ndarray, fs: float,
@@ -265,10 +280,11 @@ def analyse(audio_path_or_buffer,
     _log(f"Channels   : {n_ch}")
 
     # ── Detect actual tone frequencies (corrects turntable speed error) ────
-    mix           = np.max(np.abs(data), axis=1)
-    _mix_for_freq = np.mean(data, axis=1)
-    f_low  = find_actual_freq(_mix_for_freq, fs, f_low_nom)
-    f_high = find_actual_freq(_mix_for_freq, fs, f_high_nom)
+    mix = np.empty(data.shape[0], dtype=np.float32)       # envelope for band detection,
+    for i in range(0, data.shape[0], 2 ** 22):            # built in chunks (no full-size temp)
+        np.max(np.abs(data[i:i + 2 ** 22]), axis=1, out=mix[i:i + 2 ** 22])
+    f_low  = find_actual_freq(data, fs, f_low_nom)
+    f_high = find_actual_freq(data, fs, f_high_nom)
     f_sum  = f_low + f_high
     speed_err = (f_low / f_low_nom - 1) * 100
 

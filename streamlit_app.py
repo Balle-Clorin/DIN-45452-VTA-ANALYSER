@@ -174,6 +174,46 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+#  ANALYSIS (cached)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def run_analysis(_uploaded, file_key, band_angles, f_low_nom, f_high_nom,
+                 band_thresh_db, min_band_duration, skip_edges, channel):
+    """Run the analysis once per (file, settings) and keep only the small
+    result dict. `_uploaded` is excluded from hashing (leading underscore);
+    `file_key` identifies the file instead. The upload is read in place, so
+    no second copy of the WAV is made in memory."""
+    log_lines = []
+    _uploaded.seek(0)
+    res = analyse(
+        _uploaded,
+        band_angles=list(band_angles),
+        f_low_nom=f_low_nom,
+        f_high_nom=f_high_nom,
+        band_thresh_db=band_thresh_db,
+        min_band_duration=min_band_duration,
+        skip_edges=skip_edges,
+        channel=channel,
+        log=log_lines.append,
+    )
+    _release_memory()
+    return res, log_lines
+
+
+def _release_memory():
+    """Hand freed analysis buffers back to the OS (glibc keeps them otherwise,
+    so a second analysis in the same session would start from a higher level)."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass            # not glibc / not Linux: nothing to do
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 #  UI
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -241,21 +281,14 @@ if f_high_nom <= f_low_nom:
     st.error("F2 (high tone) must be higher than F1 (low tone).")
     st.stop()
 
-log_lines = []
-audio_bytes = io.BytesIO(uploaded.getvalue())
+file_key = f"{uploaded.name}|{uploaded.size}|{getattr(uploaded, 'file_id', '')}"
 
 with st.spinner("Analysing bands..."):
     try:
-        res = analyse(
-            audio_bytes,
-            band_angles=band_angles,
-            f_low_nom=f_low_nom,
-            f_high_nom=f_high_nom,
-            band_thresh_db=band_thresh_db,
-            min_band_duration=min_band_duration,
-            skip_edges=skip_edges,
-            channel=channel,
-            log=log_lines.append,
+        res, log_lines = run_analysis(
+            uploaded, file_key, tuple(band_angles),
+            f_low_nom, f_high_nom,
+            band_thresh_db, min_band_duration, skip_edges, channel,
         )
     except Exception as e:
         st.error(f"Analysis failed: {e}")
@@ -311,5 +344,6 @@ with st.expander("Analysis log"):
 
 png_buf = io.BytesIO()
 fig.savefig(png_buf, format="png", dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
+plt.close(fig)
 st.download_button("Download plot as PNG", data=png_buf.getvalue(),
                     file_name="din45452_vta_curve.png", mime="image/png")
