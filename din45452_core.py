@@ -249,6 +249,117 @@ def db_to_pct(db_arr: np.ndarray) -> np.ndarray:
 #  MAIN ANALYSIS
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  FIND THE TEST-RECORD PARTS IN A FILE (any tone pair, any pause between them)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _band_tones(sfh, fs, t0, t1, skip_edges, span=8.0):
+    """The two test tones of a band, from the spectrum of its middle: the strongest line and the strongest line
+    more than 20 % away from it, both well above the noise. Returns (f_low, f_high, strength dB) or None."""
+    n_avail = int((t1 - t0 - 2 * skip_edges) * fs)
+    n = int(min(span * fs, n_avail))
+    if n < int(fs):
+        return None
+    a = int(0.5 * (t0 + t1) * fs) - n // 2
+    sfh.seek(max(a, 0))
+    x = sfh.read(n, dtype='float32', always_2d=True)
+    nfft = 1 << int(np.ceil(np.log2(len(x))))
+    w = np.hanning(len(x)).astype(np.float32)
+    p = np.zeros(nfft // 2 + 1)
+    for c in range(x.shape[1]):
+        p += np.abs(np.fft.rfft(x[:, c] * w, nfft)) ** 2            # summed over channels (anti-phase works too)
+    fr = np.fft.rfftfreq(nfft, 1.0 / fs)
+    ok = (fr > 150.0) & (fr < min(0.45 * fs, 12000.0))
+    noise = float(np.median(p[ok])) + 1e-30
+    i1 = int(np.argmax(np.where(ok, p, 0.0)))
+    f1 = float(fr[i1])
+    far = ok & (np.abs(fr - f1) > 0.2 * f1)
+    i2 = int(np.argmax(np.where(far, p, 0.0)))
+    f2 = float(fr[i2])
+    strength = 10 * np.log10(min(p[i1], p[i2]) / noise)
+    if strength < 25.0 or not (1.2 < max(f1, f2) / min(f1, f2) < 2.6):
+        return None
+    return min(f1, f2), max(f1, f2), float(strength)
+
+
+def _part_name(f_sum):
+    """Readable name: the DIN part if the sum is 1 or 5 kHz, else the nearest round sum."""
+    std = {1000.0: "Part II, 1 kHz", 5000.0: "Part I, 5 kHz"}
+    for fz, nm in std.items():
+        if abs(f_sum / fz - 1.0) < 0.06:
+            return nm
+    return f"{f_sum / 1000:.2g} kHz sum"
+
+
+def find_parts(audio_path_or_buffer,
+               band_thresh_db=DEFAULT_BAND_THRESH_DB,
+               min_band_duration=DEFAULT_MIN_BAND_DURATION,
+               skip_edges=DEFAULT_SKIP_EDGES,
+               n_expected=7,
+               log=None) -> list:
+    """Find the groups of two-tone bands in a recording, however long the pauses between them. The bands are found
+    by level, the two tones of each band are read from its spectrum, and consecutive bands with the same tone pair
+    (low tone within 6 %) form one part. Reads the file in pieces (little memory).
+    Returns a list in file order of dict(name, f_low_nom, f_high_nom, f_sum, bands=[(t0, t1), ...]); the nominal
+    tones are the measured medians, so a turntable speed error does not matter."""
+    def _log(m):
+        if log is not None:
+            log(m)
+
+    with sf.SoundFile(audio_path_or_buffer) as sfh:
+        fs = sfh.samplerate
+        win = 0.5
+        wn = int(fs * win)
+        rms_chunks, peak = [], 0.0
+        sfh.seek(0)
+        while True:
+            blk = sfh.read(wn * 120, dtype='float32', always_2d=True)
+            if len(blk) < wn:
+                break
+            env = np.max(np.abs(blk), axis=1)
+            peak = max(peak, float(env.max()))
+            nw = len(env) // wn
+            rms_chunks.append(np.sqrt(np.mean(env[:nw * wn].reshape(nw, wn).astype(np.float64) ** 2, axis=1)))
+        if not rms_chunks:
+            return []
+        rms = np.concatenate(rms_chunks) / (peak + 1e-12)          # same normalisation as analyse()
+        active = 20 * np.log10(rms + 1e-12) > band_thresh_db
+        bands, start = [], None
+        for i, a in enumerate(list(active) + [False]):
+            if a and start is None:
+                start = i
+            elif not a and start is not None:
+                t0, t1 = start * win, i * win
+                if t1 - t0 >= min_band_duration:
+                    bands.append((t0, t1))
+                start = None
+        _log(f"Found {len(bands)} bands in the file")
+        tones = []
+        for (t0, t1) in bands:
+            tn = _band_tones(sfh, fs, t0, t1, skip_edges)
+            tones.append(tn)
+            _log(f"  band {t0:7.1f}-{t1:7.1f} s: " + (f"tones {tn[0]:.0f} + {tn[1]:.0f} Hz ({tn[2]:.0f} dB over noise)"
+                                                      if tn else "no two-tone signal"))
+    runs, cur = [], None
+    for b, tn in zip(bands, tones):
+        if tn is None:
+            cur = None
+            continue
+        if cur is None or abs(tn[0] / cur['_f0'] - 1.0) > 0.06:
+            cur = dict(_f0=tn[0], _lo=[], _hi=[], bands=[])
+            runs.append(cur)
+        cur['_lo'].append(tn[0])
+        cur['_hi'].append(tn[1])
+        cur['bands'].append(b)
+    parts = []
+    for r in runs:
+        lo, hi = float(np.median(r['_lo'])), float(np.median(r['_hi']))
+        parts.append(dict(name=_part_name(lo + hi), f_low_nom=lo, f_high_nom=hi, f_sum=lo + hi, bands=r['bands']))
+        if len(r['bands']) != n_expected:
+            _log(f"{parts[-1]['name']}: {len(r['bands'])} bands (expected {n_expected})")
+    return parts
+
+
 def analyse(audio_path_or_buffer,
             band_angles=None,
             f_low_nom=DEFAULT_F_LOW_NOM,
@@ -258,7 +369,8 @@ def analyse(audio_path_or_buffer,
             skip_edges=DEFAULT_SKIP_EDGES,
             channel=DEFAULT_CHANNEL,
             amp_method=AMP_METHOD,
-            log=None) -> dict:
+            log=None,
+            band_times=None) -> dict:
     """
     Load WAV (path or file-like/buffer), detect bands, measure IM, and
     return a results dict. `log`, if given, is a callable(str) used instead
@@ -294,8 +406,12 @@ def analyse(audio_path_or_buffer,
     _log(f"Speed error: {speed_err:+.2f}%")
 
     # ── Detect bands ─────────────────────────────────────────────────────
-    bands = detect_bands(mix, fs, band_thresh_db, min_band_duration)
-    _log(f"Detected {len(bands)} bands (expected {len(band_angles)})")
+    if band_times is not None:                            # bands given (e.g. one part of a two-part file)
+        bands = [(float(a), float(b)) for a, b in band_times]
+        _log(f"Using {len(bands)} given bands (expected {len(band_angles)})")
+    else:
+        bands = detect_bands(mix, fs, band_thresh_db, min_band_duration)
+        _log(f"Detected {len(bands)} bands (expected {len(band_angles)})")
 
     if len(bands) != len(band_angles):
         warnings.warn(

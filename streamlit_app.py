@@ -14,8 +14,9 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.patches import FancyBboxPatch
 
+from din45452_sra import report as sra_report, plot_report as sra_plot_report
 from din45452_core import (
-    analyse, parabola_curve,
+    analyse, parabola_curve, find_parts,
     DEFAULT_BAND_ANGLES,
     DEFAULT_BAND_THRESH_DB, DEFAULT_MIN_BAND_DURATION, DEFAULT_SKIP_EDGES,
 )
@@ -25,7 +26,9 @@ st.set_page_config(page_title="DIN 45 452 VTA Analyser", page_icon="🎧", layou
 # Test-record presets: (nominal low tone Hz, nominal high tone Hz, short name).
 # The nominal values only tell the analyser where to look; the actual tone
 # frequencies (turntable speed error) are found automatically within +-5 %.
+AUTO_LABEL = "Auto-detect the tone pairs in the file (recommended)"
 RECORD_PRESETS = {
+    AUTO_LABEL:                                             "AUTO",
     "DIN 45 452 Part II \u2014 1 kHz sum (370 + 630 Hz)":   (370.0, 630.0, "DIN 45 452 Part II"),
     "DIN 45 452 Part I \u2014 5 kHz sum (1850 + 3150 Hz)":  (1850.0, 3150.0, "DIN 45 452 Part I"),
     "Custom frequencies\u2026":                              None,
@@ -179,7 +182,7 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
 
 @st.cache_data(show_spinner=False, max_entries=4)
 def run_analysis(_uploaded, file_key, band_angles, f_low_nom, f_high_nom,
-                 band_thresh_db, min_band_duration, skip_edges, channel):
+                 band_thresh_db, min_band_duration, skip_edges, channel, band_times=None):
     """Run the analysis once per (file, settings) and keep only the small
     result dict. `_uploaded` is excluded from hashing (leading underscore);
     `file_key` identifies the file instead. The upload is read in place, so
@@ -196,9 +199,20 @@ def run_analysis(_uploaded, file_key, band_angles, f_low_nom, f_high_nom,
         skip_edges=skip_edges,
         channel=channel,
         log=log_lines.append,
+        band_times=band_times,
     )
     _release_memory()
     return res, log_lines
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def run_parts(_uploaded, file_key, band_thresh_db, min_band_duration, skip_edges):
+    """Find the groups of two-tone bands in the file (any tone pair, any pause between them)."""
+    log_lines = []
+    _uploaded.seek(0)
+    parts = find_parts(_uploaded, band_thresh_db=band_thresh_db, min_band_duration=min_band_duration,
+                       skip_edges=skip_edges, log=log_lines.append)
+    return parts, log_lines
 
 
 def _release_memory():
@@ -211,6 +225,116 @@ def _release_memory():
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass            # not glibc / not Linux: nothing to do
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  STYLUS RAKE ANGLE (SRA) FROM THE NULL SHIFT 1 kHz -> 5 kHz
+# ─────────────────────────────────────────────────────────────────────────────
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def run_sra(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo, pair_hi):
+    """Groove-model fit (rigid line-contact stylus, SRA = VTA + X). Takes about 20 s."""
+    return sra_report(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo=pair_lo, pair_hi=pair_hi)
+
+
+def sra_section():
+    st.divider()
+    st.header("Stylus rake angle (SRA) from the null shift")
+    st.caption(
+        "The null of a higher-frequency band group normally lies a few degrees away from the null of a lower one "
+        "(for example 5 kHz against 1 kHz). In the groove model (rigid line-contact stylus, as in the SRA/VTA emulator) "
+        "this is an SRA effect: a cartridge fixes SRA = VTA + X, so turning the VTA also turns the SRA. The VTA term of "
+        "the IM is the same at all frequencies, the SRA term grows with frequency, so the minimum is pulled towards the "
+        "VTA where the SRA matches the cut SRA, more at the higher frequency. From two measured null angles the model "
+        "gives X and the SRA. The nulls and tones of the analysed band groups are filled in (the lowest and the highest "
+        "sum frequency found), or type them."
+    )
+    nl = st.session_state.get("nulls", {})
+    sig = tuple(sorted((k, round(v["null"], 2)) for k, v in nl.items()))
+    if sig and st.session_state.get("sra_sig") != sig:
+        items = sorted(nl.values(), key=lambda v: v["sum"])
+        lo_, hi_ = items[0], items[-1]
+        if len(items) == 1:
+            if lo_["sum"] < 3000:
+                hi_ = None
+            else:
+                lo_, hi_ = None, lo_
+        for pre, it in (("a", lo_), ("b", hi_)):
+            if it is not None:
+                st.session_state[f"sra_f1{pre}"] = float(round(it["f_low"], 1))
+                st.session_state[f"sra_f2{pre}"] = float(round(it["f_high"], 1))
+                st.session_state[f"sra_n{pre}"] = float(round(it["null"], 2))
+        st.session_state["sra_sig"] = sig
+    for k_, v_ in (("sra_f1a", 370.0), ("sra_f2a", 630.0), ("sra_na", 20.0),
+                   ("sra_f1b", 1850.0), ("sra_f2b", 3150.0), ("sra_nb", 16.0)):
+        st.session_state.setdefault(k_, v_)
+    ca = st.columns(3)
+    f1a = ca[0].number_input("Lower sum: low tone (Hz)", 100.0, 8000.0, step=1.0, format="%.1f", key="sra_f1a")
+    f2a = ca[1].number_input("Lower sum: high tone (Hz)", 100.0, 12000.0, step=1.0, format="%.1f", key="sra_f2a")
+    na = ca[2].number_input("Lower sum: null VTA (\u00b0)", 3.0, 40.0, step=0.05, format="%.2f", key="sra_na",
+                             help="The DIN-interpolated VTA of the bands with the lower sum frequency.")
+    cb = st.columns(3)
+    f1b = cb[0].number_input("Higher sum: low tone (Hz)", 100.0, 8000.0, step=1.0, format="%.1f", key="sra_f1b")
+    f2b = cb[1].number_input("Higher sum: high tone (Hz)", 100.0, 12000.0, step=1.0, format="%.1f", key="sra_f2b")
+    nb = cb[2].number_input("Higher sum: null VTA (\u00b0)", 3.0, 40.0, step=0.05, format="%.2f", key="sra_nb",
+                             help="The DIN-interpolated VTA of the bands with the higher sum frequency.")
+    s_lo, s_hi = f1a + f2a, f1b + f2b
+    st.caption(f"Sum frequencies: {s_lo / 1000:.3g} kHz and {s_hi / 1000:.3g} kHz.")
+    d1, d2, d3, d4 = st.columns(4)
+    cut_sra = d1.number_input("Cut SRA of the record (\u00b0)", 80.0, 100.0, 92.0, 0.1, key="sra_cut",
+                               help="Assumed: the test record was cut at the standard 92\u00b0. The result is the SRA error "
+                                    "relative to this; X and the absolute SRA shift with it degree for degree.")
+    known = d2.checkbox("I know the cut VTA", value=False, key="sra_known")
+    cut_vta = d2.number_input("Cut VTA (\u00b0)", 5.0, 30.0, 20.0, 0.1, key="sra_cutvta", disabled=not known)
+    L = d3.number_input("Contact line length L (\u00b5m)", 4.0, 60.0, 38.0, 1.0, key="sra_L",
+                         help="MicroRidge/MicroLine about 38 \u00b5m, elliptical about 5 to 10, conical 0.")
+    r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sra_r")
+    e1, e2 = st.columns(2)
+    rad = e1.number_input("Groove radius of the test bands (mm)", 50.0, 150.0, 100.0, 5.0, key="sra_rad")
+    vel = e2.number_input("Peak velocity per tone (cm/s)", 0.5, 15.0, 3.8, 0.1, key="sra_vel")
+    if s_hi < 1.5 * s_lo:
+        st.warning("The two sum frequencies are close together: the null shift between them is then small and the "
+                   "result is poorly determined. Use two parts that are well apart (for example 1 and 5 kHz).")
+    if st.button("Calculate SRA and X", key="sra_go", type="primary"):
+        with st.spinner("Fitting the groove model (about 20 s)..."):
+            rep = run_sra(float(na), float(nb), float(cut_sra), float(cut_vta) if known else None,
+                          float(L), float(r_t), float(rad), float(vel), (float(f1a), float(f2a)), (float(f1b), float(f2b)))
+        st.session_state["sra_rep"] = rep
+    rep = st.session_state.get("sra_rep")
+    if rep is None:
+        st.info("Press **Calculate SRA and X**.")
+        return
+    if abs(rep["null_lo"] - na) > 1e-6 or abs(rep["null_hi"] - nb) > 1e-6:
+        st.warning("The angles have changed since this result. Press Calculate again.")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("X = SRA \u2212 VTA", f"{rep['X']:.1f}\u00b0")
+    m2.metric(f"SRA at the {rep['sum_lo'] / 1000:.3g} kHz null", f"{rep['sra_1k']:.1f}\u00b0",
+              f"{rep['sra_err_1k']:+.1f}\u00b0 vs cut SRA {rep['cut_sra']:g}\u00b0", delta_color="off")
+    m3.metric("VTA where SRA = cut SRA", f"{rep['vta_match']:.1f}\u00b0",
+              "SRA error 0, all nulls meet here", delta_color="off")
+    m4.metric("Cut VTA (fitted)" if not known else "Cut VTA (entered)", f"{rep['cut_vta']:.1f}\u00b0")
+    if not rep["ok"]:
+        st.warning("The fit did not converge to 0.03\u00b0. The nulls may be outside what the model can produce "
+                   "(very large shifts, or nulls with no shift, can fail), or one of them is not a clean minimum.")
+    meas = {}
+    for key, nv in (("lo", na), ("hi", nb)):
+        for v_ in st.session_state.get("nulls", {}).values():
+            if abs(v_["null"] - nv) < 0.02 and "angles" in v_:
+                meas[key] = (v_["angles"], v_["im"])
+    fig_s = sra_plot_report(rep, measured=meas or None)
+    st.pyplot(fig_s, width='stretch')
+    sb = io.BytesIO()
+    fig_s.savefig(sb, format="png", dpi=150, bbox_inches="tight", facecolor=fig_s.get_facecolor())
+    plt.close(fig_s)
+    st.download_button("Download SRA plot as PNG", data=sb.getvalue(), file_name="din45452_sra_null_vs_frequency.png",
+                       mime="image/png", key="sra_png")
+    st.caption(
+        "The result depends on the model: a rigid stylus (no vinyl compliance), the cut SRA assumed above, the contact "
+        "length and radius entered, and the radius and level of the DIN bands. The shift between the two nulls fixes the SRA "
+        "error; X and the absolute SRA follow from the assumed cut SRA. SRA = VTA + X holds for a stylus fixed to the "
+        "cantilever: if you change the arm height both angles move together, and the nulls move with them."
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -232,7 +356,13 @@ with st.sidebar:
     st.header("Test record")
     record_choice = st.selectbox("Record / tone pair", options=list(RECORD_PRESETS.keys()), index=0)
     preset = RECORD_PRESETS[record_choice]
-    if preset is None:
+    auto = (preset == "AUTO")
+    if auto:
+        f_low_nom = f_high_nom = None
+        record_name = "Auto"
+        st.caption("Every group of two-tone bands in the file is found by its own tones (Part II 1 kHz, Part I 5 kHz, "
+                   "or any other pair), however long the pause between the groups, and analysed separately.")
+    elif preset is None:
         c_lo, c_hi = st.columns(2)
         f_low_nom  = c_lo.number_input("F1 low tone (Hz)",  min_value=20.0, value=370.0, step=1.0)
         f_high_nom = c_hi.number_input("F2 high tone (Hz)", min_value=20.0, value=630.0, step=1.0)
@@ -269,6 +399,7 @@ with st.sidebar:
 
 if uploaded is None:
     st.info("Upload a WAV file in the sidebar to begin.")
+    sra_section()
     st.stop()
 
 try:
@@ -277,73 +408,117 @@ except ValueError:
     st.error("Band angles must be a comma-separated list of integers, e.g. 6, 10, 14, 18, 22, 26, 30")
     st.stop()
 
-if f_high_nom <= f_low_nom:
+if (not auto) and f_high_nom <= f_low_nom:
     st.error("F2 (high tone) must be higher than F1 (low tone).")
     st.stop()
 
 file_key = f"{uploaded.name}|{uploaded.size}|{getattr(uploaded, 'file_id', '')}"
 
-with st.spinner("Analysing bands..."):
-    try:
-        res, log_lines = run_analysis(
-            uploaded, file_key, tuple(band_angles),
-            f_low_nom, f_high_nom,
-            band_thresh_db, min_band_duration, skip_edges, channel,
+
+def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
+    """Headline numbers, warnings, plot, tables, log and PNG download of one analysed band group."""
+    # remember the null of this group for the SRA section
+    st.session_state.setdefault("nulls", {})[int(round(res['f_sum'] / 100.0))] = dict(
+        sum=float(res['f_sum']), f_low=float(res['f_low']), f_high=float(res['f_high']),
+        null=float(res['vta_din']), file=file_key,
+        angles=[float(r['angle']) for r in res['results']],
+        im=[100.0 * 10 ** (r['rel_avg'] / 20.0) for r in res['results']])
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("DIN 45 452 VTA", f"{res['vta_din']:.1f}\u00b0")
+    c2.metric("Parabolic VTA", f"{res['vta_interp']:.1f}\u00b0")
+    c3.metric("Minimum band", f"{res['vta_band']}\u00b0")
+
+    _dev_lo = abs(res['f_low']  / f_low_nom  - 1) * 100
+    _dev_hi = abs(res['f_high'] / f_high_nom - 1) * 100
+    if max(_dev_lo, _dev_hi) > 4.0:
+        st.warning(
+            f"Detected tones {res['f_low']:.1f} + {res['f_high']:.1f} Hz are "
+            f"{max(_dev_lo, _dev_hi):.1f} % away from the selected record "
+            f"({f_low_nom:g} + {f_high_nom:g} Hz). Check that the right record / "
+            f"tone pair is selected, or use Auto-detect."
         )
-    except Exception as e:
-        st.error(f"Analysis failed: {e}")
+
+    if len(band_angles) != res['n_bands']:
+        st.warning(
+            f"Detected {res['n_bands']} bands but {len(band_angles)} angles were "
+            f"configured. Adjust the detection threshold / minimum duration in "
+            f"Advanced settings if this doesn't look right."
+        )
+
+    fig = plot_results(res, plot_title="DIN 45 452 \u2014 VTA Intermodulation Curve",
+                        description=description, wav_name=uploaded.name,
+                        f_low_nom=f_low_nom, f_high_nom=f_high_nom, record_name=record_name)
+    st.pyplot(fig, width='stretch')
+
+    with st.expander("Per-band measurement table"):
+        _t = _hz_label(res['f_low'])
+        _s = _hz_label(res['f_sum'])
+        st.dataframe(
+            [{
+                "Band angle (\u00b0)": r["angle"],
+                f"{_t} L (dB)": round(r["f370_L"], 1),
+                f"{_t} R (dB)": round(r["f370_R"], 1),
+                f"{_s} L (dB)": round(r["f1k_L"], 1),
+                f"{_s} R (dB)": round(r["f1k_R"], 1),
+                "rel L (dB)":    round(r["rel_L"], 1),
+                "rel R (dB)":    round(r["rel_R"], 1),
+                "rel avg (dB)":  round(r["rel_avg"], 1),
+            } for r in res["results"]],
+            width='stretch', hide_index=True,
+        )
+
+    with st.expander("Analysis log"):
+        st.code("\n".join(log_lines))
+
+    png_buf = io.BytesIO()
+    fig.savefig(png_buf, format="png", dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    st.download_button("Download plot as PNG", data=png_buf.getvalue(),
+                        file_name=f"din45452_vta_curve_{int(round(res['f_sum']))}Hz.png", mime="image/png",
+                        key=f"png_{tag}")
+
+
+if auto:
+    with st.spinner("Looking for the test bands..."):
+        try:
+            parts, part_log = run_parts(uploaded, file_key, band_thresh_db, min_band_duration, skip_edges)
+        except Exception as e:
+            st.error(f"Could not read the file: {e}")
+            st.stop()
+    with st.expander("Band search log"):
+        st.code("\n".join(part_log))
+    if not parts:
+        st.error("No two-tone bands found. Check the detection threshold in Advanced settings, or pick a record and "
+                 "tone pair by hand.")
         st.stop()
+    st.success("Found " + "; ".join(f"**{p['name']}**: tones {p['f_low_nom']:.0f} + {p['f_high_nom']:.0f} Hz, "
+                                    f"{len(p['bands'])} bands, {p['bands'][0][0]:.0f}\u2013{p['bands'][-1][1]:.0f} s"
+                                    for p in parts))
+    tabs = st.tabs([f"{p['name']}  ({p['f_low_nom']:.0f} + {p['f_high_nom']:.0f} Hz)" for p in parts]) if len(parts) > 1 else [st.container()]
+    for k_, (tb, p) in enumerate(zip(tabs, parts)):
+        with tb:
+            with st.spinner(f"Analysing {p['name']}..."):
+                try:
+                    res, log_lines = run_analysis(
+                        uploaded, file_key, tuple(band_angles), p['f_low_nom'], p['f_high_nom'],
+                        band_thresh_db, min_band_duration, skip_edges, channel,
+                        tuple(tuple(b) for b in p['bands']))
+                except Exception as e:
+                    st.error(f"Analysis of {p['name']} failed: {e}")
+                    continue
+            render_result(res, log_lines, p['f_low_nom'], p['f_high_nom'], p['name'], f"p{k_}")
+else:
+    with st.spinner("Analysing bands..."):
+        try:
+            res, log_lines = run_analysis(
+                uploaded, file_key, tuple(band_angles),
+                f_low_nom, f_high_nom,
+                band_thresh_db, min_band_duration, skip_edges, channel,
+            )
+        except Exception as e:
+            st.error(f"Analysis failed: {e}")
+            st.stop()
+    render_result(res, log_lines, f_low_nom, f_high_nom, record_name, "single")
 
-# ── Headline results ─────────────────────────────────────────────────────
-c1, c2, c3 = st.columns(3)
-c1.metric("DIN 45 452 VTA", f"{res['vta_din']:.1f}\u00b0")
-c2.metric("Parabolic VTA", f"{res['vta_interp']:.1f}\u00b0")
-c3.metric("Minimum band", f"{res['vta_band']}\u00b0")
-
-_dev_lo = abs(res['f_low']  / f_low_nom  - 1) * 100
-_dev_hi = abs(res['f_high'] / f_high_nom - 1) * 100
-if max(_dev_lo, _dev_hi) > 4.0:
-    st.warning(
-        f"Detected tones {res['f_low']:.1f} + {res['f_high']:.1f} Hz are "
-        f"{max(_dev_lo, _dev_hi):.1f} % away from the selected record "
-        f"({f_low_nom:g} + {f_high_nom:g} Hz). Check that the right record / "
-        f"tone pair is selected, or use Custom frequencies."
-    )
-
-if len(band_angles) != res['n_bands']:
-    st.warning(
-        f"Detected {res['n_bands']} bands but {len(band_angles)} angles were "
-        f"configured. Adjust the detection threshold / minimum duration in "
-        f"Advanced settings if this doesn't look right."
-    )
-
-fig = plot_results(res, plot_title="DIN 45 452 \u2014 VTA Intermodulation Curve",
-                    description=description, wav_name=uploaded.name,
-                    f_low_nom=f_low_nom, f_high_nom=f_high_nom, record_name=record_name)
-st.pyplot(fig, width='stretch')
-
-with st.expander("Per-band measurement table"):
-    _t = _hz_label(f_low_nom)
-    _s = _hz_label(f_low_nom + f_high_nom)
-    st.dataframe(
-        [{
-            "Band angle (\u00b0)": r["angle"],
-            f"{_t} L (dB)": round(r["f370_L"], 1),
-            f"{_t} R (dB)": round(r["f370_R"], 1),
-            f"{_s} L (dB)": round(r["f1k_L"], 1),
-            f"{_s} R (dB)": round(r["f1k_R"], 1),
-            "rel L (dB)":    round(r["rel_L"], 1),
-            "rel R (dB)":    round(r["rel_R"], 1),
-            "rel avg (dB)":  round(r["rel_avg"], 1),
-        } for r in res["results"]],
-        width='stretch', hide_index=True,
-    )
-
-with st.expander("Analysis log"):
-    st.code("\n".join(log_lines))
-
-png_buf = io.BytesIO()
-fig.savefig(png_buf, format="png", dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
-plt.close(fig)
-st.download_button("Download plot as PNG", data=png_buf.getvalue(),
-                    file_name="din45452_vta_curve.png", mime="image/png")
+sra_section()
