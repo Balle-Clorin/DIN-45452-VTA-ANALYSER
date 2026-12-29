@@ -1,9 +1,9 @@
 """
 DIN 45 452 — VTA Analyser — Streamlit app
 ════════════════════════════════════════════════════════════════════════════
-Upload a WAV recording of the DIN 45 452 Part II test bands (A8-A14, 370 Hz
-+ 630 Hz tones) and get the interpolated VTA both via the official DIN
-formula and a parabolic fit.
+Upload a WAV recording of the DIN 45 452 test bands (Part II: 370 + 630 Hz,
+1 kHz sum / Part I: 1850 + 3150 Hz, 5 kHz sum / or custom tones) and get the
+interpolated VTA both via the official DIN formula and a parabolic fit.
 """
 
 import io
@@ -16,11 +16,25 @@ from matplotlib.patches import FancyBboxPatch
 
 from din45452_core import (
     analyse, parabola_curve,
-    DEFAULT_BAND_ANGLES, DEFAULT_F_LOW_NOM, DEFAULT_F_HIGH_NOM,
+    DEFAULT_BAND_ANGLES,
     DEFAULT_BAND_THRESH_DB, DEFAULT_MIN_BAND_DURATION, DEFAULT_SKIP_EDGES,
 )
 
 st.set_page_config(page_title="DIN 45 452 VTA Analyser", page_icon="🎧", layout="wide")
+
+# Test-record presets: (nominal low tone Hz, nominal high tone Hz, short name).
+# The nominal values only tell the analyser where to look; the actual tone
+# frequencies (turntable speed error) are found automatically within +-5 %.
+RECORD_PRESETS = {
+    "DIN 45 452 Part II \u2014 1 kHz sum (370 + 630 Hz)":   (370.0, 630.0, "DIN 45 452 Part II"),
+    "DIN 45 452 Part I \u2014 5 kHz sum (1850 + 3150 Hz)":  (1850.0, 3150.0, "DIN 45 452 Part I"),
+    "Custom frequencies\u2026":                              None,
+}
+
+
+def _hz_label(f: float) -> str:
+    """'1 kHz' / '5 kHz' / '370 Hz' style label for a frequency."""
+    return f"{f / 1000:g} kHz" if f >= 1000 else f"{f:g} Hz"
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  STYLE
@@ -37,7 +51,8 @@ WHITE = '#ffffff'
 DIM   = '#aaaaaa'
 
 
-def plot_results(res: dict, plot_title: str, description: str, wav_name: str):
+def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
+                 f_low_nom: float, f_high_nom: float, record_name: str):
     angles     = res['angles']
     rel_L      = res['rel_L']
     rel_R      = res['rel_R']
@@ -70,7 +85,8 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str):
                 arrowprops=dict(arrowstyle='->', color=GOLD, lw=1.2))
 
     ax.set_xlabel('Recording angle (\u00b0)', color=LIGHT, fontsize=12)
-    ax.set_ylabel('1 kHz IM  (%  re 370 Hz tone)', color=LIGHT, fontsize=12)
+    ax.set_ylabel(f'{_hz_label(f_low_nom + f_high_nom)} IM  (%  re {_hz_label(f_low_nom)} tone)',
+                  color=LIGHT, fontsize=12)
     ax.set_xlim(4, 32)
     x_ticks = np.arange(6, 31, 2)
     ax.set_xticks(x_ticks)
@@ -92,7 +108,7 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str):
     fig.suptitle(plot_title, color=LIGHT, fontsize=14, fontweight='bold', y=0.97)
     ax.set_title(f'Tones: {res["f_low"]:.1f} + {res["f_high"]:.1f} Hz  '
                  f'\u2192  IM at {res["f_sum"]:.0f} Hz  |  '
-                 f'DIN 45 452 Part II  \u2014  bands 6\u00b0 to 30\u00b0',
+                 f'{record_name}  \u2014  bands {angles[0]}\u00b0 to {angles[-1]}\u00b0',
                  color=GREY, fontsize=9, pad=4)
 
     plt.tight_layout()
@@ -163,15 +179,29 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str):
 
 st.title("🎧 DIN 45 452 — VTA Analyser")
 st.caption(
-    "Measures Vertical Tracking Angle from a DIN 45 452 Part II test-record "
-    "recording (bands A8\u2013A14, 370 Hz + 630 Hz tones, 1 kHz sum "
-    "intermodulation product). VTA is interpolated both via the official "
-    "DIN formula (linear %) and a parabolic fit for comparison."
+    "Measures Vertical Tracking Angle from a DIN 45 452 test-record recording "
+    "(Part II: 370 + 630 Hz tones, 1 kHz sum product; Part I: 1850 + 3150 Hz "
+    "tones, 5 kHz sum product; or custom tones). VTA is interpolated both via "
+    "the official DIN formula (linear %) and a parabolic fit for comparison."
 )
 
 with st.sidebar:
     st.header("Upload")
     uploaded = st.file_uploader("DIN 45 452 WAV recording", type=["wav"])
+
+    st.header("Test record")
+    record_choice = st.selectbox("Record / tone pair", options=list(RECORD_PRESETS.keys()), index=0)
+    preset = RECORD_PRESETS[record_choice]
+    if preset is None:
+        c_lo, c_hi = st.columns(2)
+        f_low_nom  = c_lo.number_input("F1 low tone (Hz)",  min_value=20.0, value=370.0, step=1.0)
+        f_high_nom = c_hi.number_input("F2 high tone (Hz)", min_value=20.0, value=630.0, step=1.0)
+        record_name = "Custom tones"
+        st.caption(f"Sum (IM) product measured at F1 + F2 \u2248 {f_low_nom + f_high_nom:g} Hz.")
+    else:
+        f_low_nom, f_high_nom, record_name = preset
+        st.caption(f"Sum (IM) product measured at F1 + F2 \u2248 {f_low_nom + f_high_nom:g} Hz. "
+                   "Actual tone frequencies are detected automatically (\u00b15 %).")
 
     st.header("Setup notes")
     description = st.text_input("Cartridge / setup description", value="")
@@ -179,13 +209,11 @@ with st.sidebar:
     channel = st.radio("Channel to report", options=["both", "L", "R"], index=0,
                         format_func=lambda c: {"both": "Both (average)", "L": "Left", "R": "Right"}[c])
 
-    with st.expander("Advanced settings (defaults match DIN 45 452 Part II)"):
+    with st.expander("Advanced settings (defaults match DIN 45 452)"):
         band_angles_str = st.text_input(
             "Band angles (\u00b0, comma-separated)",
             value=", ".join(str(a) for a in DEFAULT_BAND_ANGLES),
         )
-        f_low_nom  = st.number_input("Low tone (Hz)", value=float(DEFAULT_F_LOW_NOM), step=1.0)
-        f_high_nom = st.number_input("High tone (Hz)", value=float(DEFAULT_F_HIGH_NOM), step=1.0)
         band_thresh_db = st.number_input("Band detection threshold (dBFS)",
                                           value=float(DEFAULT_BAND_THRESH_DB), step=1.0)
         min_band_duration = st.number_input("Minimum band duration (s)",
@@ -195,7 +223,7 @@ with st.sidebar:
 
     st.divider()
     st.caption(
-        "Record all 7 Part II bands (6\u00b0, 10\u00b0, 14\u00b0, 18\u00b0, 22\u00b0, 26\u00b0, 30\u00b0) "
+        "Record all 7 bands of the chosen part (6\u00b0, 10\u00b0, 14\u00b0, 18\u00b0, 22\u00b0, 26\u00b0, 30\u00b0) "
         "as one continuous WAV, flat/bypass phono preamp (no RIAA), both channels."
     )
 
@@ -207,6 +235,10 @@ try:
     band_angles = [int(a.strip()) for a in band_angles_str.split(",") if a.strip()]
 except ValueError:
     st.error("Band angles must be a comma-separated list of integers, e.g. 6, 10, 14, 18, 22, 26, 30")
+    st.stop()
+
+if f_high_nom <= f_low_nom:
+    st.error("F2 (high tone) must be higher than F1 (low tone).")
     st.stop()
 
 log_lines = []
@@ -235,6 +267,16 @@ c1.metric("DIN 45 452 VTA", f"{res['vta_din']:.1f}\u00b0")
 c2.metric("Parabolic VTA", f"{res['vta_interp']:.1f}\u00b0")
 c3.metric("Minimum band", f"{res['vta_band']}\u00b0")
 
+_dev_lo = abs(res['f_low']  / f_low_nom  - 1) * 100
+_dev_hi = abs(res['f_high'] / f_high_nom - 1) * 100
+if max(_dev_lo, _dev_hi) > 4.0:
+    st.warning(
+        f"Detected tones {res['f_low']:.1f} + {res['f_high']:.1f} Hz are "
+        f"{max(_dev_lo, _dev_hi):.1f} % away from the selected record "
+        f"({f_low_nom:g} + {f_high_nom:g} Hz). Check that the right record / "
+        f"tone pair is selected, or use Custom frequencies."
+    )
+
 if len(band_angles) != res['n_bands']:
     st.warning(
         f"Detected {res['n_bands']} bands but {len(band_angles)} angles were "
@@ -243,17 +285,20 @@ if len(band_angles) != res['n_bands']:
     )
 
 fig = plot_results(res, plot_title="DIN 45 452 \u2014 VTA Intermodulation Curve",
-                    description=description, wav_name=uploaded.name)
+                    description=description, wav_name=uploaded.name,
+                    f_low_nom=f_low_nom, f_high_nom=f_high_nom, record_name=record_name)
 st.pyplot(fig, width='stretch')
 
 with st.expander("Per-band measurement table"):
+    _t = _hz_label(f_low_nom)
+    _s = _hz_label(f_low_nom + f_high_nom)
     st.dataframe(
         [{
             "Band angle (\u00b0)": r["angle"],
-            "370 Hz L (dB)": round(r["f370_L"], 1),
-            "370 Hz R (dB)": round(r["f370_R"], 1),
-            "1 kHz L (dB)":  round(r["f1k_L"], 1),
-            "1 kHz R (dB)":  round(r["f1k_R"], 1),
+            f"{_t} L (dB)": round(r["f370_L"], 1),
+            f"{_t} R (dB)": round(r["f370_R"], 1),
+            f"{_s} L (dB)": round(r["f1k_L"], 1),
+            f"{_s} R (dB)": round(r["f1k_R"], 1),
             "rel L (dB)":    round(r["rel_L"], 1),
             "rel R (dB)":    round(r["rel_R"], 1),
             "rel avg (dB)":  round(r["rel_avg"], 1),
