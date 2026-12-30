@@ -323,16 +323,32 @@ def find_parts(audio_path_or_buffer,
         if not rms_chunks:
             return []
         rms = np.concatenate(rms_chunks) / (peak + 1e-12)          # same normalisation as analyse()
-        active = 20 * np.log10(rms + 1e-12) > band_thresh_db
-        bands, start = [], None
-        for i, a in enumerate(list(active) + [False]):
-            if a and start is None:
-                start = i
-            elif not a and start is not None:
-                t0, t1 = start * win, i * win
-                if t1 - t0 >= min_band_duration:
-                    bands.append((t0, t1))
-                start = None
+        level_db = 20 * np.log10(rms + 1e-12)
+
+        def _bands_above(thr):
+            out, start = [], None
+            for i, a in enumerate(list(level_db > thr) + [False]):
+                if a and start is None:
+                    start = i
+                elif not a and start is not None:
+                    t0, t1 = start * win, i * win
+                    if t1 - t0 >= min_band_duration:
+                        out.append((t0, t1))
+                    start = None
+            return out
+
+        bands = _bands_above(band_thresh_db)
+        if len(bands) < 4:
+            # The pauses between the bands may be noisier than the threshold (rumble, hum, a hot preamp).
+            # Then put the threshold half-way between the quiet and the loud windows of this file.
+            lo_p, hi_p = np.percentile(level_db, 10), np.percentile(level_db, 90)
+            if hi_p - lo_p > 8.0:
+                thr = 0.5 * (lo_p + hi_p)
+                alt = _bands_above(thr)
+                if len(alt) > len(bands):
+                    _log(f"Fixed threshold {band_thresh_db:.0f} dBFS found {len(bands)} band(s); "
+                         f"using an adaptive threshold of {thr:.1f} dBFS (quiet {lo_p:.1f}, loud {hi_p:.1f} dB)")
+                    bands = alt
         _log(f"Found {len(bands)} bands in the file")
         tones = []
         for (t0, t1) in bands:
