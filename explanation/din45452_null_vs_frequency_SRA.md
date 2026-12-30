@@ -12,6 +12,8 @@ This is not a new finding. Reviews of the early 1980s (*High Fidelity*, 1981, "E
 
 ## 2. What the DIN test measures
 
+**Recording.** Record the test record through a flat (bypass) phono stage, not RIAA-equalised. RIAA weights each frequency differently, so the tones and the sum product are scaled differently and the IM percentages and null angles come out wrong.
+
 Each band of the record carries two tones (Part II: 370 + 630 Hz, Part I: 1850 + 3150 Hz) cut with vertical (depth) modulation at a different recording angle: 6°, 10°, … 30°. The playback chain measures the sum product (1000 Hz or 5000 Hz) relative to the lower tone, with both channels in anti-phase and no playback equalisation. The angle with the lowest product is the best match. The angle is interpolated between the lowest band A and its lower neighbour B with the DIN formula, **angle = δ_A ± 4° × A/(A+B)**, using linear % values, not dB.
 
 

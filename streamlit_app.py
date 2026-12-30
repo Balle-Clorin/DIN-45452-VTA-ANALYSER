@@ -432,6 +432,14 @@ def show_explanation():
         st.markdown(tail)
 
 
+st.warning(
+    "**Use a FLAT recording, NOT RIAA-equalised.** Record the test record through a flat (bypass) phono stage, or a "
+    "phono preamp with RIAA switched off, so the signal is the raw cartridge output. RIAA equalisation boosts and cuts "
+    "each frequency differently, so the tones and the sum product are weighted differently and the IM percentages and "
+    "null angles are wrong. If you have already equalised the recording, the results cannot be trusted.",
+    icon="\u26a0\ufe0f",
+)
+
 view = st.sidebar.radio("View", ["Analyser", "Explanation"], horizontal=True, key="main_view")
 if view == "Explanation":
     show_explanation()
@@ -439,7 +447,8 @@ if view == "Explanation":
 
 with st.sidebar:
     st.header("Upload")
-    uploaded = st.file_uploader("DIN 45 452 WAV recording", type=["wav"])
+    uploaded = st.file_uploader("DIN 45 452 WAV recording (flat, NOT RIAA)", type=["wav"],
+                                help="Record through a flat / bypass phono stage. An RIAA-equalised recording gives wrong results.")
 
     st.header("Test record")
     record_choice = st.selectbox("Record / tone pair", options=list(RECORD_PRESETS.keys()), index=0)
@@ -482,7 +491,7 @@ with st.sidebar:
     st.divider()
     st.caption(
         "Record all 7 bands of the chosen part (6\u00b0, 10\u00b0, 14\u00b0, 18\u00b0, 22\u00b0, 26\u00b0, 30\u00b0) "
-        "as one continuous WAV, flat/bypass phono preamp (no RIAA), both channels."
+        "as one continuous WAV, FLAT / bypass phono preamp, NOT RIAA-equalised, both channels."
     )
 
 if uploaded is None:
