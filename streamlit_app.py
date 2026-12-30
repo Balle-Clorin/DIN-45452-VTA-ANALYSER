@@ -370,12 +370,16 @@ def sra_section():
                    f"{rep['cut_vta']:.1f}\u00b0.")
     else:
         rep_w = rep
+    wav_label = None
+    _names = sorted({v_.get('name') for v_ in st.session_state.get('nulls', {}).values() if v_.get('name')})
+    if _names:
+        wav_label = " + ".join(_names)
     meas = {}
     for key, nv in (("lo", na), ("hi", nb)):
         for v_ in st.session_state.get("nulls", {}).values():
             if abs(v_["null"] - nv) < 0.02 and "angles" in v_:
                 meas[key] = (v_["angles"], v_["im"])
-    fig_s = sra_plot_report(rep_w, measured=meas or None)
+    fig_s = sra_plot_report(rep_w, measured=meas or None, wav_name=wav_label)
     st.pyplot(fig_s, width='stretch')
     sb = io.BytesIO()
     fig_s.savefig(sb, format="png", dpi=150, bbox_inches="tight", facecolor=fig_s.get_facecolor())
@@ -504,7 +508,7 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
     # remember the null of this group for the SRA section
     st.session_state.setdefault("nulls", {})[int(round(res['f_sum'] / 100.0))] = dict(
         sum=float(res['f_sum']), f_low=float(res['f_low']), f_high=float(res['f_high']),
-        null=float(res['vta_din']), file=file_key,
+        null=float(res['vta_din']), file=file_key, name=uploaded.name,
         angles=[float(r['angle']) for r in res['results']],
         im=[100.0 * 10 ** (r['rel_avg'] / 20.0) for r in res['results']])
 

@@ -221,15 +221,45 @@ def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=1
     return sol
 
 
-def plot_report(rep, style="dark", measured=None):
+def plot_report(rep, style="dark", measured=None, wav_name=None):
     """Two panels: IM vs VTA at the two frequencies (model), and null VTA vs sum frequency (model and measured)."""
     import matplotlib.pyplot as plt
     if style == "dark":
         bg, fg, grid_c, c1, c5, cm = "#1a1a2e", "#f5f5f0", "#555577", "#4a9eda", "#e07070", "#aaaaaa"
     else:
         bg, fg, grid_c, c1, c5, cm = "white", "#222222", "#cccccc", "#1f77b4", "#d62728", "#777777"
-    fig, (a, b) = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    fig = plt.figure(figsize=(12.5, 6.1))
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.2, 1.0], hspace=0.38)
+    top = fig.add_subplot(gs[0, :])
+    a = fig.add_subplot(gs[1, 0])
+    b = fig.add_subplot(gs[1, 1])
     fig.patch.set_facecolor(bg)
+    top.set_facecolor(bg)
+    top.axis("off")
+    kl = _khz(rep["sum_lo"])
+    wi = bool(rep.get("whatif"))
+    n_lo_show = rep["n1_model"] if wi else rep["null_lo"]
+    items = [
+        ("X = SRA \u2212 VTA", f"{rep['X']:.1f}\u00b0", "what-if" if wi else "fitted"),
+        (f"SRA at the {kl} null", f"{n_lo_show + rep['X']:.1f}\u00b0", ""),
+        ("SRA error at the null", f"{n_lo_show + rep['X'] - rep['cut_sra']:+.1f}\u00b0",
+         f"vs cut SRA {rep['cut_sra']:g}\u00b0" + (" (what-if)" if wi else " (fitted)")),
+        (f"VTA at the {kl} null", f"{n_lo_show:.1f}\u00b0", "model" if wi else "measured"),
+        ("VTA, low-frequency limit", f"{rep['cut_vta']:.1f}\u00b0", f"model: {rep['cut_vta'] - n_lo_show:+.1f}\u00b0 vs the {kl} null"),
+        ("VTA where SRA = cut SRA", f"{rep['cut_sra'] - rep['X']:.1f}\u00b0", "SRA error 0, all nulls meet"),
+    ]
+    for i, (lab, val, sub) in enumerate(items):
+        x0 = 0.005 + i / 6.0
+        top.text(x0, 0.86, lab, transform=top.transAxes, color=fg, fontsize=8.5, va="center")
+        top.text(x0, 0.45, val, transform=top.transAxes, color=fg, fontsize=20, va="center")
+        top.text(x0, 0.04, sub, transform=top.transAxes, color=cm, fontsize=8, va="center")
+    if wav_name:
+        top.text(0.5, -0.62, f"WAV: {wav_name}", transform=top.transAxes, color=fg, fontsize=10.5,
+                 ha="center", va="center",
+                 bbox=dict(boxstyle="round,pad=0.35", facecolor=bg, edgecolor=grid_c))
+    fig.text(0.5, 0.005, f"groove model: rigid stylus, contact line {rep['L']:g} \u00b5m, ridge {rep['r']:g} \u00b5m, "
+             f"cut SRA {rep['cut_sra']:g}\u00b0 assumed; nulls measured {rep['null_lo']:.2f}\u00b0 ({kl}) and "
+             f"{rep['null_hi']:.2f}\u00b0 ({_khz(rep['sum_hi'])})", ha="center", va="bottom", color=cm, fontsize=8)
     for ax in (a, b):
         ax.set_facecolor(bg)
         ax.tick_params(colors=fg)
@@ -287,5 +317,5 @@ def plot_report(rep, style="dark", measured=None):
     leg = b.legend(facecolor=bg, edgecolor=grid_c, loc="lower left")
     for t in leg.get_texts():
         t.set_color(fg)
-    fig.tight_layout()
+    fig.subplots_adjust(left=0.06, right=0.985, top=0.97, bottom=0.12, wspace=0.18)
     return fig
