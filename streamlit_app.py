@@ -288,8 +288,8 @@ def sra_section():
                                     "relative to this; X and the absolute SRA shift with it degree for degree.")
     known = False
     cut_vta = None
-    d2.caption("The cut VTA of the model is fitted together with X from the two nulls. It is a result, not an input "
-               "(see the metric below).")
+    d2.caption("The VTA of your cartridge (on the scale of the record's band angles) is fitted together with X from the "
+               "two nulls. It is a result, not an input (see the metric below).")
     L = d3.number_input("Contact line length L (\u00b5m)", 4.0, 60.0, 38.0, 1.0, key="sra_L",
                          help="MicroRidge/MicroLine about 38 \u00b5m, elliptical about 5 to 10, conical 0.")
     r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sra_r")
@@ -312,14 +312,20 @@ def sra_section():
         return
     if abs(rep["null_lo"] - na) > 1e-6 or abs(rep["null_hi"] - nb) > 1e-6:
         st.warning("The angles have changed since this result. Press Calculate again.")
-    m1, m2, m3, m4, m5 = st.columns(5)
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
+    kl = f"{rep['sum_lo'] / 1000:.3g} kHz"
     m1.metric("X = SRA \u2212 VTA", f"{rep['X']:.1f}\u00b0")
-    m2.metric(f"SRA at the {rep['sum_lo'] / 1000:.3g} kHz null", f"{rep['sra_1k']:.1f}\u00b0")
+    m2.metric(f"SRA at the {kl} null", f"{rep['sra_1k']:.1f}\u00b0")
     m3.metric("Fitted SRA error at the null", f"{rep['sra_err_1k']:+.1f}\u00b0",
               f"vs cut SRA {rep['cut_sra']:g}\u00b0", delta_color="off")
-    m4.metric("VTA where SRA = cut SRA", f"{rep['vta_match']:.1f}\u00b0",
-              "SRA error 0, all nulls meet here", delta_color="off")
-    m5.metric("Cut VTA (fitted)", f"{rep['cut_vta']:.1f}\u00b0")
+    m4.metric(f"VTA at the {kl} null", f"{na:.1f}\u00b0", "measured", delta_color="off")
+    m5.metric("VTA, low-frequency limit", f"{rep['cut_vta']:.1f}\u00b0",
+              f"model: {rep['cut_vta'] - na:+.1f}\u00b0 vs the {kl} null", delta_color="off",
+              help="Where the VTA error is zero (the cartridge VTA on the band-angle scale). The SRA error pulls the "
+                   "measured nulls away from it, more at higher frequency. The model extrapolates the nulls back to "
+                   "low frequency, where the pull vanishes. It is a model estimate, not a measurement.")
+    m6.metric("VTA where SRA = cut SRA", f"{rep['vta_match']:.1f}\u00b0",
+              "SRA error 0, all nulls meet", delta_color="off")
     dev = max(abs(rep["n1_model"] - na), abs(rep["n5_model"] - nb))
     st.caption(f"Fitted model nulls {rep['n1_model']:.2f}\u00b0 and {rep['n5_model']:.2f}\u00b0 against measured "
                f"{na:.2f}\u00b0 and {nb:.2f}\u00b0 (largest difference {dev:.2f}\u00b0).")
@@ -360,7 +366,7 @@ def sra_section():
                             (float(f1a), float(f2a)), (float(f1b), float(f2b)), fixed_X=X_w, fixed_c=float(rep["cut_vta"]))
         st.caption(f"What-if: the model nulls are now {rep_w['n1_model']:.2f}\u00b0 and {rep_w['n5_model']:.2f}\u00b0 "
                    f"(shift {rep_w['n5_model'] - rep_w['n1_model']:+.2f}\u00b0), your measured nulls are {na:.2f}\u00b0 "
-                   f"and {nb:.2f}\u00b0 (shift {nb - na:+.2f}\u00b0). The cut VTA stays at the fitted "
+                   f"and {nb:.2f}\u00b0 (shift {nb - na:+.2f}\u00b0). The cartridge VTA stays at the fitted "
                    f"{rep['cut_vta']:.1f}\u00b0.")
     else:
         rep_w = rep
