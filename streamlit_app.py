@@ -349,6 +349,37 @@ st.caption(
     "the official DIN formula (linear %) and a parabolic fit for comparison."
 )
 
+EXPL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explanation")
+
+
+def show_explanation():
+    """Render explanation/din45452_null_vs_frequency_SRA.md with its figures in the main area."""
+    import re
+    path = os.path.join(EXPL_DIR, "din45452_null_vs_frequency_SRA.md")
+    if not os.path.exists(path):
+        st.error("The explanation files are missing (folder 'explanation' next to streamlit_app.py).")
+        return
+    text = open(path, encoding="utf-8").read()
+    pat = re.compile(r"^!\[(.*?)\]\((.+?)\)\s*$", re.M)
+    pos = 0
+    for m in pat.finditer(text):
+        chunk = text[pos:m.start()].strip()
+        if chunk:
+            st.markdown(chunk)
+        img = os.path.join(EXPL_DIR, m.group(2))
+        if os.path.exists(img):
+            st.image(img, caption=m.group(1), width='stretch')
+        pos = m.end()
+    tail = text[pos:].strip()
+    if tail:
+        st.markdown(tail)
+
+
+view = st.sidebar.radio("View", ["Analyser", "Explanation"], horizontal=True, key="main_view")
+if view == "Explanation":
+    show_explanation()
+    st.stop()
+
 with st.sidebar:
     st.header("Upload")
     uploaded = st.file_uploader("DIN 45 452 WAV recording", type=["wav"])
