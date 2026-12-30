@@ -233,9 +233,10 @@ def _release_memory():
 # ─────────────────────────────────────────────────────────────────────────────
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def run_sra(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo, pair_hi):
+def run_sra(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo, pair_hi, fixed_X=None, fixed_c=None):
     """Groove-model fit (rigid line-contact stylus, SRA = VTA + X). Takes about 20 s."""
-    return sra_report(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo=pair_lo, pair_hi=pair_hi)
+    return sra_report(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo=pair_lo, pair_hi=pair_hi,
+                      fixed_X=fixed_X, fixed_c=fixed_c)
 
 
 def sra_section():
@@ -285,8 +286,10 @@ def sra_section():
     cut_sra = d1.number_input("Cut SRA of the record (\u00b0)", 80.0, 100.0, 92.0, 0.1, key="sra_cut",
                                help="Assumed: the test record was cut at the standard 92\u00b0. The result is the SRA error "
                                     "relative to this; X and the absolute SRA shift with it degree for degree.")
-    known = d2.checkbox("I know the cut VTA", value=False, key="sra_known")
-    cut_vta = d2.number_input("Cut VTA (\u00b0)", 5.0, 30.0, 20.0, 0.1, key="sra_cutvta", disabled=not known)
+    known = False
+    cut_vta = None
+    d2.caption("The cut VTA of the model is fitted together with X from the two nulls. It is a result, not an input "
+               "(see the metric below).")
     L = d3.number_input("Contact line length L (\u00b5m)", 4.0, 60.0, 38.0, 1.0, key="sra_L",
                          help="MicroRidge/MicroLine about 38 \u00b5m, elliptical about 5 to 10, conical 0.")
     r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sra_r")
@@ -301,28 +304,72 @@ def sra_section():
             rep = run_sra(float(na), float(nb), float(cut_sra), float(cut_vta) if known else None,
                           float(L), float(r_t), float(rad), float(vel), (float(f1a), float(f2a)), (float(f1b), float(f2b)))
         st.session_state["sra_rep"] = rep
+        st.session_state["wi_X"] = float(round(rep["X"], 2))
+        st.session_state["wi_err"] = float(round(rep["sra_err_1k"], 2))
     rep = st.session_state.get("sra_rep")
     if rep is None:
         st.info("Press **Calculate SRA and X**.")
         return
     if abs(rep["null_lo"] - na) > 1e-6 or abs(rep["null_hi"] - nb) > 1e-6:
         st.warning("The angles have changed since this result. Press Calculate again.")
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("X = SRA \u2212 VTA", f"{rep['X']:.1f}\u00b0")
-    m2.metric(f"SRA at the {rep['sum_lo'] / 1000:.3g} kHz null", f"{rep['sra_1k']:.1f}\u00b0",
-              f"{rep['sra_err_1k']:+.1f}\u00b0 vs cut SRA {rep['cut_sra']:g}\u00b0", delta_color="off")
-    m3.metric("VTA where SRA = cut SRA", f"{rep['vta_match']:.1f}\u00b0",
+    m2.metric(f"SRA at the {rep['sum_lo'] / 1000:.3g} kHz null", f"{rep['sra_1k']:.1f}\u00b0")
+    m3.metric("Fitted SRA error at the null", f"{rep['sra_err_1k']:+.1f}\u00b0",
+              f"vs cut SRA {rep['cut_sra']:g}\u00b0", delta_color="off")
+    m4.metric("VTA where SRA = cut SRA", f"{rep['vta_match']:.1f}\u00b0",
               "SRA error 0, all nulls meet here", delta_color="off")
-    m4.metric("Cut VTA (fitted)" if not known else "Cut VTA (entered)", f"{rep['cut_vta']:.1f}\u00b0")
+    m5.metric("Cut VTA (fitted)", f"{rep['cut_vta']:.1f}\u00b0")
+    dev = max(abs(rep["n1_model"] - na), abs(rep["n5_model"] - nb))
+    st.caption(f"Fitted model nulls {rep['n1_model']:.2f}\u00b0 and {rep['n5_model']:.2f}\u00b0 against measured "
+               f"{na:.2f}\u00b0 and {nb:.2f}\u00b0 (largest difference {dev:.2f}\u00b0).")
     if not rep["ok"]:
         st.warning("The fit did not converge to 0.03\u00b0. The nulls may be outside what the model can produce "
                    "(very large shifts, or nulls with no shift, can fail), or one of them is not a clean minimum.")
+
+    # ---- what-if: change X or the SRA error of the model lines
+    base_X, base_err = float(rep["X"]), float(rep["sra_err_1k"])
+
+    def _from_X():
+        st.session_state["wi_err"] = float(round(base_err + st.session_state["wi_X"] - base_X, 2))
+
+    def _from_err():
+        st.session_state["wi_X"] = float(round(base_X + st.session_state["wi_err"] - base_err, 2))
+
+    def _reset():
+        st.session_state["wi_X"] = float(round(base_X, 2))
+        st.session_state["wi_err"] = float(round(base_err, 2))
+
+    st.session_state.setdefault("wi_X", float(round(base_X, 2)))
+    st.session_state.setdefault("wi_err", float(round(base_err, 2)))
+    st.subheader("What-if: change the model lines")
+    w1, w2, w3 = st.columns([2, 2, 1])
+    w1.number_input("SRA error at the null (\u00b0), model lines", -30.0, 40.0, step=0.5, format="%.2f",
+                    key="wi_err", on_change=_from_err,
+                    help="Playback SRA minus cut SRA at the 1 kHz null. Linked to X. The fitted value is the one "
+                         "that reproduces your measured nulls.")
+    w2.number_input("X = SRA \u2212 VTA (\u00b0), model lines", 30.0, 110.0, step=0.5, format="%.2f",
+                    key="wi_X", on_change=_from_X)
+    w3.write("")
+    w3.write("")
+    w3.button("Reset to fitted", on_click=_reset, key="wi_reset")
+    X_w = float(st.session_state["wi_X"])
+    if abs(X_w - base_X) > 0.02:
+        with st.spinner("Drawing the model for the new X (a few seconds)..."):
+            rep_w = run_sra(float(na), float(nb), float(cut_sra), None, float(L), float(r_t), float(rad), float(vel),
+                            (float(f1a), float(f2a)), (float(f1b), float(f2b)), fixed_X=X_w, fixed_c=float(rep["cut_vta"]))
+        st.caption(f"What-if: the model nulls are now {rep_w['n1_model']:.2f}\u00b0 and {rep_w['n5_model']:.2f}\u00b0 "
+                   f"(shift {rep_w['n5_model'] - rep_w['n1_model']:+.2f}\u00b0), your measured nulls are {na:.2f}\u00b0 "
+                   f"and {nb:.2f}\u00b0 (shift {nb - na:+.2f}\u00b0). The cut VTA stays at the fitted "
+                   f"{rep['cut_vta']:.1f}\u00b0.")
+    else:
+        rep_w = rep
     meas = {}
     for key, nv in (("lo", na), ("hi", nb)):
         for v_ in st.session_state.get("nulls", {}).values():
             if abs(v_["null"] - nv) < 0.02 and "angles" in v_:
                 meas[key] = (v_["angles"], v_["im"])
-    fig_s = sra_plot_report(rep, measured=meas or None)
+    fig_s = sra_plot_report(rep_w, measured=meas or None)
     st.pyplot(fig_s, width='stretch')
     sb = io.BytesIO()
     fig_s.savefig(sb, format="png", dpi=150, bbox_inches="tight", facecolor=fig_s.get_facecolor())

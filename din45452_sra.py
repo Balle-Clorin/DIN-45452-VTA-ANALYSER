@@ -138,7 +138,8 @@ def null_vs_frequency(X, cut_vta, cut_sra=92.0, sums=(500, 1000, 2000, 3000, 500
 def solve_sra(null_1k, null_5k, cut_sra=92.0, cut_vta=None, pair_1k=PAIR_1K, pair_5k=PAIR_5K, iters=6, tol=0.03, **kw):
     """Cartridge X (= SRA - VTA) and cut VTA that reproduce the measured nulls.
 
-    cut_vta given : the cut VTA is taken as known and only X is fitted, to the null SHIFT (5 kHz minus 1 kHz).
+    cut_vta given : ADVANCED, not offered in the apps. Only X is fitted, to the null SHIFT; the model nulls then
+                    usually miss the measured absolute angles and ok is False. Leave it None.
     cut_vta None  : X and the cut VTA are both fitted (two nulls, two unknowns).
     Returns dict(X, cut_vta, sra_1k, sra_5k, sra_err_1k, sra_err_5k, n1, n5, ok, iterations)."""
     d_meas = null_5k - null_1k
@@ -176,6 +177,8 @@ def solve_sra(null_1k, null_5k, cut_sra=92.0, cut_vta=None, pair_1k=PAIR_1K, pai
             if abs(dsh) < 1e-6:
                 break
             X += float(np.clip(-res[0] / dsh, -6, 6))
+    if cut_vta is not None:   # a fixed cut VTA must also reproduce the absolute null angles, not only their shift
+        ok = ok and max(abs(n1 - null_1k), abs(n5 - null_5k)) < 0.3
     return dict(X=X, cut_vta=c, n1_model=n1, n5_model=n5, sra_1k=null_1k + X, sra_5k=null_5k + X,
                 sra_err_1k=null_1k + X - cut_sra, sra_err_5k=null_5k + X - cut_sra, ok=ok, iterations=it)
 
@@ -186,12 +189,20 @@ def _khz(f):
 
 
 def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=100.0, v_cms=3.8,
-           pair_lo=PAIR_1K, pair_hi=PAIR_5K, sums=None):
+           pair_lo=PAIR_1K, pair_hi=PAIR_5K, sums=None, fixed_X=None, fixed_c=None):
     """Fit X and the cut VTA to the nulls of two tone pairs (lower and higher sum frequency), then the model
     curves for the figure. pair_lo / pair_hi are the measured (f1, f2) of the two parts."""
     kw = dict(L=L, r=r, rad_mm=rad_mm, v_cms=v_cms)
     s_lo, s_hi = sum(pair_lo), sum(pair_hi)
-    sol = solve_sra(null_lo, null_hi, cut_sra=cut_sra, cut_vta=cut_vta, pair_1k=pair_lo, pair_5k=pair_hi, **kw)
+    if fixed_X is not None and fixed_c is not None:
+        # what-if: no fit, draw the model for the given X and cut VTA (the nulls then move away from the measured ones)
+        n1, _ = null_angle(*pair_lo, fixed_X, fixed_c, cut_sra, guess=null_lo, **kw)
+        n5, _ = null_angle(*pair_hi, fixed_X, fixed_c, cut_sra, guess=null_hi, **kw)
+        sol = dict(X=float(fixed_X), cut_vta=float(fixed_c), n1_model=n1, n5_model=n5, sra_1k=n1 + fixed_X,
+                   sra_5k=n5 + fixed_X, sra_err_1k=n1 + fixed_X - cut_sra, sra_err_5k=n5 + fixed_X - cut_sra,
+                   ok=True, iterations=0, whatif=True)
+    else:
+        sol = solve_sra(null_lo, null_hi, cut_sra=cut_sra, cut_vta=cut_vta, pair_1k=pair_lo, pair_5k=pair_hi, **kw)
     X, c = sol["X"], sol["cut_vta"]
     if sums is None:
         base = [500.0, 1000.0, 2000.0, 3000.0, 5000.0, 7000.0, 10000.0]
@@ -238,12 +249,17 @@ def plot_report(rep, style="dark", measured=None):
             if measured.get(key) is not None:
                 ang_, im_ = measured[key]
                 a.plot(ang_, im_, "o:", color=col, lw=1.6, ms=8, mec=fg, label="measured, " + lab.split(" (")[0])
-    for col, key in ((c1, "null_lo"), (c5, "null_hi")):
-        a.axvline(rep[key], color=col, ls="--", lw=1)
-        a.text(rep[key], a.get_ylim()[0], f" {rep[key]:.1f}\u00b0", color=col, va="bottom", fontsize=11)
+    for col, key, mkey in ((c1, "null_lo", "n1_model"), (c5, "null_hi", "n5_model")):
+        xv = rep[mkey] if rep.get("whatif") else rep[key]       # what-if: the null of the model curve
+        a.axvline(xv, color=col, ls="--", lw=1)
+        a.text(xv, a.get_ylim()[0], f" {xv:.1f}\u00b0", color=col, va="bottom", fontsize=11)
     a.set_xlabel("playback VTA [\u00b0]  (SRA = VTA + %.1f\u00b0)" % rep["X"])
     a.set_ylabel("IM sum product [%]")
-    a.set_title("IM vs VTA: model (lines) and measured bands (dots)" if measured else "Model: IM vs VTA, nulls at the measured angles")
+    if rep.get("whatif"):
+        a.set_title("IM vs VTA: what-if model (lines)" + (" and measured bands (dots)" if measured else ""))
+    else:
+        a.set_title("IM vs VTA: model (lines) and measured bands (dots)" if measured else
+                    "Model: IM vs VTA, nulls at the measured angles")
     leg = a.legend(facecolor=bg, edgecolor=grid_c, loc="upper center", fontsize=9)
     for t in leg.get_texts():
         t.set_color(fg)
@@ -256,6 +272,9 @@ def plot_report(rep, style="dark", measured=None):
            label="model, SRA matched (no shift)")
     b.plot([rep["sum_lo"] / 1000, rep["sum_hi"] / 1000], [rep["null_lo"], rep["null_hi"]], "D", color="#5cb85c", ms=11,
            mec=fg, label="measured nulls")
+    if rep.get("whatif"):
+        b.plot([rep["sum_lo"] / 1000, rep["sum_hi"] / 1000], [rep["n1_model"], rep["n5_model"]], "o", color="#f0c040",
+               ms=9, mec=fg, label="model nulls (what-if)")
     b.axhline(rep["vta_match"], color=cm, ls=":", lw=1)
     b.text(fs[-1], rep["vta_match"], "VTA where SRA = cut SRA ", ha="right", va="bottom", color=cm, fontsize=9)
     b.set_xscale("log")
