@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.patches import FancyBboxPatch
 
-from din45452_sra import report as sra_report, plot_report as sra_plot_report
+from din45452_sra import report_band as sra_report_band, plot_report as sra_plot_report
 from din45452_core import (
     analyse, parabola_curve, find_parts,
     DEFAULT_BAND_ANGLES,
@@ -233,10 +233,9 @@ def _release_memory():
 # ─────────────────────────────────────────────────────────────────────────────
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def run_sra(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo, pair_hi, fixed_X=None, fixed_c=None):
-    """Groove-model fit (rigid line-contact stylus, SRA = VTA + X). Takes about 20 s."""
-    return sra_report(n_lo, n_hi, cut_sra, cut_vta, L, r, rad, v, pair_lo=pair_lo, pair_hi=pair_hi,
-                      fixed_X=fixed_X, fixed_c=fixed_c)
+def run_band(n_lo, n_hi, cut_x, L, r, rad, v, pair_lo, pair_hi, fit=None, err=None):
+    """Groove-model fit in the frame of the DIN record (band angle = cut VTA, cut SRA = band angle + cut X)."""
+    return sra_report_band(n_lo, n_hi, cut_x, L, r, rad, v, pair_lo=pair_lo, pair_hi=pair_hi, fit=fit, err=err)
 
 
 def sra_section():
@@ -245,11 +244,12 @@ def sra_section():
     st.caption(
         "The null of a higher-frequency band group normally lies a few degrees away from the null of a lower one "
         "(for example 5 kHz against 1 kHz). In the groove model (rigid line-contact stylus, as in the SRA/VTA emulator) "
-        "this is an SRA effect: a cartridge fixes SRA = VTA + X, so turning the VTA also turns the SRA. The VTA term of "
-        "the IM is the same at all frequencies, the SRA term grows with frequency, so the minimum is pulled towards the "
-        "VTA where the SRA matches the cut SRA, more at the higher frequency. From two measured null angles the model "
-        "gives X and the SRA. The nulls and tones of the analysed band groups are filled in (the lowest and the highest "
-        "sum frequency found), or type them."
+        "this is an SRA error: the bands are cut at different angles, and if the cut SRA rises with the band angle "
+        "(cut SRA = cut VTA + cut X) the cartridge sees a VTA error and an SRA error that change together. The VTA "
+        "term of the IM is the same at all frequencies, the SRA term grows with frequency, so the minimum is pulled "
+        "away from the cartridge VTA, more at the higher frequency. From the two measured nulls the model gives the "
+        "SRA error and, with the cut X of the record, the cartridge SRA. The nulls and tones of the analysed band "
+        "groups are filled in (the lowest and the highest sum frequency found), or type them."
     )
     nl = st.session_state.get("nulls", {})
     sig = tuple(sorted((k, round(v["null"], 2)) for k, v in nl.items()))
@@ -283,13 +283,13 @@ def sra_section():
     s_lo, s_hi = f1a + f2a, f1b + f2b
     st.caption(f"Sum frequencies: {s_lo / 1000:.3g} kHz and {s_hi / 1000:.3g} kHz.")
     d1, d2, d3, d4 = st.columns(4)
-    cut_sra = d1.number_input("Cut SRA of the record (\u00b0)", 80.0, 100.0, 92.0, 0.1, key="sra_cut",
-                               help="Assumed: the test record was cut at the standard 92\u00b0. The result is the SRA error "
-                                    "relative to this; X and the absolute SRA shift with it degree for degree.")
-    known = False
-    cut_vta = None
-    d2.caption("The VTA of your cartridge (on the scale of the record's band angles) is fitted together with X from the "
-               "two nulls. It is a result, not an input (see the metric below).")
+    cut_x = d1.number_input("Cut X of the record = cut SRA \u2212 cut VTA (\u00b0)", 50.0, 100.0, 76.0, 0.5,
+                             key="sra_cutx",
+                             help="Assumed: the DIN record is cut at 15\u00b0 VTA and 91\u00b0 SRA, so X = 91 \u2212 15 = 76\u00b0, "
+                                  "and this relation holds for the other band angles. The SRA error does not depend on "
+                                  "this number; the absolute cartridge SRA follows it degree for degree.")
+    d2.caption("The cartridge VTA (on the scale of the band angles) is fitted together with the SRA error from the "
+               "two nulls. It is a result, not an input (see the metrics below).")
     L = d3.number_input("Contact line length L (\u00b5m)", 4.0, 60.0, 38.0, 1.0, key="sra_L",
                          help="MicroRidge/MicroLine about 38 \u00b5m, elliptical about 5 to 10, conical 0.")
     r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sra_r")
@@ -299,33 +299,33 @@ def sra_section():
     if s_hi < 1.5 * s_lo:
         st.warning("The two sum frequencies are close together: the null shift between them is then small and the "
                    "result is poorly determined. Use two parts that are well apart (for example 1 and 5 kHz).")
-    if st.button("Calculate SRA and X", key="sra_go", type="primary"):
+    pl, ph = (float(f1a), float(f2a)), (float(f1b), float(f2b))
+    if st.button("Calculate SRA", key="sra_go", type="primary"):
         with st.spinner("Fitting the groove model (about 20 s)..."):
-            rep = run_sra(float(na), float(nb), float(cut_sra), float(cut_vta) if known else None,
-                          float(L), float(r_t), float(rad), float(vel), (float(f1a), float(f2a)), (float(f1b), float(f2b)))
+            rep = run_band(float(na), float(nb), float(cut_x), float(L), float(r_t), float(rad), float(vel), pl, ph)
         st.session_state["sra_rep"] = rep
-        st.session_state["wi_X"] = float(round(rep["X"], 2))
         st.session_state["wi_err"] = float(round(rep["sra_err_1k"], 2))
+        st.session_state["wi_sra"] = float(round(rep["cart_sra"], 2))
     rep = st.session_state.get("sra_rep")
     if rep is None:
-        st.info("Press **Calculate SRA and X**.")
+        st.info("Press **Calculate SRA**.")
         return
-    if abs(rep["null_lo"] - na) > 1e-6 or abs(rep["null_hi"] - nb) > 1e-6:
-        st.warning("The angles have changed since this result. Press Calculate again.")
+    if abs(rep["null_lo"] - na) > 1e-6 or abs(rep["null_hi"] - nb) > 1e-6 or abs(rep["cut_x"] - cut_x) > 1e-6:
+        st.warning("The angles or the cut X have changed since this result. Press Calculate again.")
     m1, m2, m3, m4, m5, m6 = st.columns(6)
     kl = f"{rep['sum_lo'] / 1000:.3g} kHz"
-    m1.metric("X = SRA \u2212 VTA", f"{rep['X']:.1f}\u00b0")
-    m2.metric(f"SRA at the {kl} null", f"{rep['sra_1k']:.1f}\u00b0")
-    m3.metric("Fitted SRA error at the null", f"{rep['sra_err_1k']:+.1f}\u00b0",
-              f"vs cut SRA {rep['cut_sra']:g}\u00b0", delta_color="off")
-    m4.metric(f"VTA at the {kl} null", f"{na:.1f}\u00b0", "measured", delta_color="off")
-    m5.metric("VTA, low-frequency limit", f"{rep['cut_vta']:.1f}\u00b0",
-              f"model: {rep['cut_vta'] - na:+.1f}\u00b0 vs the {kl} null", delta_color="off",
-              help="Where the VTA error is zero (the cartridge VTA on the band-angle scale). The SRA error pulls the "
+    m1.metric("Cartridge SRA", f"{rep['cart_sra']:.1f}\u00b0", f"cut X {rep['cut_x']:g}\u00b0", delta_color="off")
+    m2.metric("SRA error at the null", f"{rep['sra_err_1k']:+.1f}\u00b0",
+              f"vs cut SRA {rep['cut_sra_1k']:.1f}\u00b0 at the {na:.1f}\u00b0 band", delta_color="off")
+    m3.metric(f"VTA at the {kl} null", f"{na:.1f}\u00b0", "measured", delta_color="off")
+    m4.metric("VTA, low-frequency limit", f"{rep['cart_vta']:.1f}\u00b0",
+              f"model: {rep['cart_vta'] - na:+.1f}\u00b0 vs the {kl} null", delta_color="off",
+              help="The cartridge VTA on the band-angle scale, where the VTA error is zero. The SRA error pulls the "
                    "measured nulls away from it, more at higher frequency. The model extrapolates the nulls back to "
                    "low frequency, where the pull vanishes. It is a model estimate, not a measurement.")
-    m6.metric("VTA where SRA = cut SRA", f"{rep['vta_match']:.1f}\u00b0",
-              "SRA error 0, all nulls meet", delta_color="off")
+    m5.metric("Cartridge X = SRA \u2212 VTA", f"{rep['cart_X']:.1f}\u00b0", "at the cartridge VTA", delta_color="off")
+    m6.metric("Band where SRA error = 0", f"{rep['band_match']:.1f}\u00b0",
+              f"cut SRA {rep['band_match'] + rep['cut_x']:.1f}\u00b0 there", delta_color="off")
     dev = max(abs(rep["n1_model"] - na), abs(rep["n5_model"] - nb))
     st.caption(f"Fitted model nulls {rep['n1_model']:.2f}\u00b0 and {rep['n5_model']:.2f}\u00b0 against measured "
                f"{na:.2f}\u00b0 and {nb:.2f}\u00b0 (largest difference {dev:.2f}\u00b0).")
@@ -333,41 +333,42 @@ def sra_section():
         st.warning("The fit did not converge to 0.03\u00b0. The nulls may be outside what the model can produce "
                    "(very large shifts, or nulls with no shift, can fail), or one of them is not a clean minimum.")
 
-    # ---- what-if: change X or the SRA error of the model lines
-    base_X, base_err = float(rep["X"]), float(rep["sra_err_1k"])
-
-    def _from_X():
-        st.session_state["wi_err"] = float(round(base_err + st.session_state["wi_X"] - base_X, 2))
+    # ---- what-if: change the SRA error (or the cartridge SRA) of the model lines
+    base_err, base_cut = float(rep["sra_err_1k"]), float(rep["cut_sra_1k"])
 
     def _from_err():
-        st.session_state["wi_X"] = float(round(base_X + st.session_state["wi_err"] - base_err, 2))
+        st.session_state["wi_sra"] = float(round(base_cut + st.session_state["wi_err"], 2))
+
+    def _from_sra():
+        st.session_state["wi_err"] = float(round(st.session_state["wi_sra"] - base_cut, 2))
 
     def _reset():
-        st.session_state["wi_X"] = float(round(base_X, 2))
         st.session_state["wi_err"] = float(round(base_err, 2))
+        st.session_state["wi_sra"] = float(round(rep["cart_sra"], 2))
 
-    st.session_state.setdefault("wi_X", float(round(base_X, 2)))
     st.session_state.setdefault("wi_err", float(round(base_err, 2)))
+    st.session_state.setdefault("wi_sra", float(round(rep["cart_sra"], 2)))
     st.subheader("What-if: change the model lines")
     w1, w2, w3 = st.columns([2, 2, 1])
-    w1.number_input("SRA error at the null (\u00b0), model lines", -30.0, 40.0, step=0.5, format="%.2f",
+    w1.number_input("SRA error at the null (\u00b0), model lines", -30.0, 30.0, step=0.5, format="%.2f",
                     key="wi_err", on_change=_from_err,
-                    help="Playback SRA minus cut SRA at the 1 kHz null. Linked to X. The fitted value is the one "
-                         "that reproduces your measured nulls.")
-    w2.number_input("X = SRA \u2212 VTA (\u00b0), model lines", 30.0, 110.0, step=0.5, format="%.2f",
-                    key="wi_X", on_change=_from_X)
+                    help="Cartridge SRA minus cut SRA at the 1 kHz null band. Linked to the cartridge SRA. The fitted "
+                         "value is the one that reproduces your measured nulls.")
+    w2.number_input("Cartridge SRA (\u00b0), model lines", 60.0, 130.0, step=0.5, format="%.2f",
+                    key="wi_sra", on_change=_from_sra)
     w3.write("")
     w3.write("")
     w3.button("Reset to fitted", on_click=_reset, key="wi_reset")
-    X_w = float(st.session_state["wi_X"])
-    if abs(X_w - base_X) > 0.02:
-        with st.spinner("Drawing the model for the new X (a few seconds)..."):
-            rep_w = run_sra(float(na), float(nb), float(cut_sra), None, float(L), float(r_t), float(rad), float(vel),
-                            (float(f1a), float(f2a)), (float(f1b), float(f2b)), fixed_X=X_w, fixed_c=float(rep["cut_vta"]))
+    err_w = float(st.session_state["wi_err"])
+    if abs(err_w - base_err) > 0.02:
+        with st.spinner("Drawing the model for the new SRA error (a few seconds)..."):
+            fitkey = dict(X_model=float(rep["X_model"]), c_model=float(rep["c_model"]), sra_err_1k=base_err)
+            rep_w = run_band(float(na), float(nb), float(cut_x), float(L), float(r_t), float(rad), float(vel), pl, ph,
+                             fit=fitkey, err=err_w)
         st.caption(f"What-if: the model nulls are now {rep_w['n1_model']:.2f}\u00b0 and {rep_w['n5_model']:.2f}\u00b0 "
                    f"(shift {rep_w['n5_model'] - rep_w['n1_model']:+.2f}\u00b0), your measured nulls are {na:.2f}\u00b0 "
                    f"and {nb:.2f}\u00b0 (shift {nb - na:+.2f}\u00b0). The cartridge VTA stays at the fitted "
-                   f"{rep['cut_vta']:.1f}\u00b0.")
+                   f"{rep['cart_vta']:.1f}\u00b0.")
     else:
         rep_w = rep
     wav_label = None
@@ -387,10 +388,10 @@ def sra_section():
     st.download_button("Download SRA plot as PNG", data=sb.getvalue(), file_name="din45452_sra_null_vs_frequency.png",
                        mime="image/png", key="sra_png")
     st.caption(
-        "The result depends on the model: a rigid stylus (no vinyl compliance), the cut SRA assumed above, the contact "
-        "length and radius entered, and the radius and level of the DIN bands. The shift between the two nulls fixes the SRA "
-        "error; X and the absolute SRA follow from the assumed cut SRA. SRA = VTA + X holds for a stylus fixed to the "
-        "cantilever: if you change the arm height both angles move together, and the nulls move with them."
+        "The result depends on the model: a rigid stylus (no vinyl compliance), the contact length and radius entered, "
+        "and the radius and level of the DIN bands. The shift between the two nulls fixes the SRA error, which does not "
+        "depend on the assumed cut X. The cartridge SRA follows the cut X degree for degree, and assumes that the cut SRA "
+        "rises with the band angle (cut SRA = cut VTA + cut X) for all bands."
     )
 
 

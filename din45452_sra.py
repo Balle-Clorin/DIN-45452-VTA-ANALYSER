@@ -221,6 +221,55 @@ def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=1
     return sol
 
 
+# ----------------------------------------------------------------------------- band-angle frame (the DIN record)
+BAND_C0 = 40.0     # internal mirror constant: the model sweeps the PLAYBACK tilt, the record sweeps the CUT tilt
+
+
+def report_band(null_lo, null_hi, cut_x=76.0, L=38.0, r=2.5, rad_mm=100.0, v_cms=3.8,
+                pair_lo=PAIR_1K, pair_hi=PAIR_5K, fit=None, err=None):
+    """Fit in the frame of the test record. The x-axis is the band angle = the CUT VTA of the band, the cartridge is
+    fixed, and the cut SRA of a band is its band angle + cut_x (cut_x = cut SRA - cut VTA of the record, 91 - 15 = 76).
+    Raising the band angle tilts the cut like LOWERING the playback VTA, so the model (which tilts the cartridge) is
+    run mirrored: playback tilt v = BAND_C0 - band angle. Both errors then move together, SRA error = VTA error + const.
+
+    null_lo / null_hi : measured null band angles at the lower / higher sum frequency.
+    fit, err          : what-if. fit = a result of this function, err = SRA error at the null to draw (instead of the
+                        fitted one); the cartridge VTA stays as fitted.
+    Returns a dict with band-angle quantities: cart_sra, cart_vta, cart_X, sra_err_1k, cut_sra_1k, band_match,
+    null_lo, null_hi, n1_model, n5_model, grid, curves, freq, freq_matched (angles in the band-angle frame)."""
+    C0 = BAND_C0
+    if fit is not None and err is not None:
+        Xm = fit["X_model"] + (err - fit["sra_err_1k"])
+        kwn = dict(L=L, r=r, rad_mm=rad_mm, v_cms=v_cms)
+        for _ in range(3):      # the null moves with X: make the SRA error AT the new null equal to the requested one
+            n1v = null_angle(*pair_lo, Xm, fit["c_model"], 92.0, guess=C0 - null_lo, **kwn)[0]
+            Xm += err - (n1v + Xm - 92.0)
+        rv = report(C0 - null_lo, C0 - null_hi, 92.0, None, L, r, rad_mm, v_cms, pair_lo=pair_lo, pair_hi=pair_hi,
+                    fixed_X=Xm, fixed_c=fit["c_model"])
+        wi = True
+    else:
+        rv = report(C0 - null_lo, C0 - null_hi, 92.0, None, L, r, rad_mm, v_cms, pair_lo=pair_lo, pair_hi=pair_hi)
+        wi = False
+    n1b, n5b = C0 - rv["n1_model"], C0 - rv["n5_model"]
+    e_lo = rv["sra_err_1k"]
+    ref_lo = n1b if wi else null_lo                      # band of the 1 kHz null that the numbers refer to
+    cut_sra_1k = ref_lo + cut_x
+    cart_sra = cut_sra_1k + e_lo
+    cart_vta = C0 - rv["cut_vta"]
+    order = np.argsort(C0 - rv["grid"])
+    out = dict(rv)
+    out.update(dict(
+        band_frame=True, whatif=wi, cut_x=cut_x, X_model=rv["X"], c_model=rv["cut_vta"],
+        null_lo=null_lo, null_hi=null_hi, n1_model=n1b, n5_model=n5b,
+        sra_err_1k=e_lo, cut_sra_1k=cut_sra_1k, cart_sra=cart_sra, cart_vta=cart_vta, cart_X=cart_sra - cart_vta,
+        band_match=C0 - rv["vta_match"], grid=(C0 - rv["grid"])[order],
+        curves={k: np.asarray(v)[order] for k, v in rv["curves"].items()},
+        freq=[(f, C0 - n, im) for f, n, im in rv["freq"]],
+        freq_matched=[(f, C0 - n, im) for f, n, im in rv["freq_matched"]],
+        ok=rv["ok"]))
+    return out
+
+
 def plot_report(rep, style="dark", measured=None, wav_name=None):
     """Two panels: IM vs VTA at the two frequencies (model), and null VTA vs sum frequency (model and measured)."""
     import matplotlib.pyplot as plt
@@ -239,7 +288,22 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
     kl = _khz(rep["sum_lo"])
     wi = bool(rep.get("whatif"))
     n_lo_show = rep["n1_model"] if wi else rep["null_lo"]
-    items = [
+    bf = bool(rep.get("band_frame"))
+    if bf:
+        n_lo_show = rep["n1_model"] if wi else rep["null_lo"]
+        items = [
+            ("Cartridge SRA", f"{rep['cart_sra']:.1f}\u00b0", f"cut X {rep['cut_x']:g}\u00b0 = cut SRA \u2212 cut VTA"),
+            ("SRA error at the null", f"{rep['sra_err_1k']:+.1f}\u00b0",
+             f"vs cut SRA {rep['cut_sra_1k']:.1f}\u00b0 at the {n_lo_show:.1f}\u00b0 band" + (" (what-if)" if wi else "")),
+            (f"VTA at the {kl} null", f"{n_lo_show:.1f}\u00b0", "model" if wi else "measured"),
+            ("VTA, low-frequency limit", f"{rep['cart_vta']:.1f}\u00b0",
+             f"model: {rep['cart_vta'] - n_lo_show:+.1f}\u00b0 vs the {kl} null"),
+            ("Cartridge X = SRA \u2212 VTA", f"{rep['cart_X']:.1f}\u00b0", "at the cartridge VTA"),
+            ("Band where SRA error = 0", f"{rep['band_match']:.1f}\u00b0",
+             f"cut SRA {rep['band_match'] + rep['cut_x']:.1f}\u00b0 there"),
+        ]
+    else:
+      items = [
         ("X = SRA \u2212 VTA", f"{rep['X']:.1f}\u00b0", "what-if" if wi else "fitted"),
         (f"SRA at the {kl} null", f"{n_lo_show + rep['X']:.1f}\u00b0", ""),
         ("SRA error at the null", f"{n_lo_show + rep['X'] - rep['cut_sra']:+.1f}\u00b0",
@@ -247,7 +311,7 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
         (f"VTA at the {kl} null", f"{n_lo_show:.1f}\u00b0", "model" if wi else "measured"),
         ("VTA, low-frequency limit", f"{rep['cut_vta']:.1f}\u00b0", f"model: {rep['cut_vta'] - n_lo_show:+.1f}\u00b0 vs the {kl} null"),
         ("VTA where SRA = cut SRA", f"{rep['cut_sra'] - rep['X']:.1f}\u00b0", "SRA error 0, all nulls meet"),
-    ]
+      ]
     for i, (lab, val, sub) in enumerate(items):
         x0 = 0.005 + i / 6.0
         top.text(x0, 0.86, lab, transform=top.transAxes, color=fg, fontsize=8.5, va="center")
@@ -257,8 +321,10 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
         top.text(0.5, -0.62, f"WAV: {wav_name}", transform=top.transAxes, color=fg, fontsize=10.5,
                  ha="center", va="center",
                  bbox=dict(boxstyle="round,pad=0.35", facecolor=bg, edgecolor=grid_c))
+    setup = (f"cut X {rep['cut_x']:g}\u00b0 assumed (cut SRA = band angle + cut X)" if bf
+             else f"cut SRA {rep['cut_sra']:g}\u00b0 assumed")
     fig.text(0.5, 0.005, f"groove model: rigid stylus, contact line {rep['L']:g} \u00b5m, ridge {rep['r']:g} \u00b5m, "
-             f"cut SRA {rep['cut_sra']:g}\u00b0 assumed; nulls measured {rep['null_lo']:.2f}\u00b0 ({kl}) and "
+             f"{setup}; nulls measured {rep['null_lo']:.2f}\u00b0 ({kl}) and "
              f"{rep['null_hi']:.2f}\u00b0 ({_khz(rep['sum_hi'])})", ha="center", va="bottom", color=cm, fontsize=8)
     for ax in (a, b):
         ax.set_facecolor(bg)
@@ -283,7 +349,10 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
         xv = rep[mkey] if rep.get("whatif") else rep[key]       # what-if: the null of the model curve
         a.axvline(xv, color=col, ls="--", lw=1)
         a.text(xv, a.get_ylim()[0], f" {xv:.1f}\u00b0", color=col, va="bottom", fontsize=11)
-    a.set_xlabel("playback VTA [\u00b0]  (SRA = VTA + %.1f\u00b0)" % rep["X"])
+    if bf:
+        a.set_xlabel("band angle = cut VTA [\u00b0]  (cut SRA = band angle + %g\u00b0)" % rep["cut_x"])
+    else:
+        a.set_xlabel("playback VTA [\u00b0]  (SRA = VTA + %.1f\u00b0)" % rep["X"])
     a.set_ylabel("IM sum product [%]")
     if rep.get("whatif"):
         a.set_title("IM vs VTA: what-if model (lines)" + (" and measured bands (dots)" if measured else ""))
@@ -297,24 +366,27 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
         a.autoscale()
     fs = [x[0] / 1000 for x in rep["freq"]]
     b.plot(fs, [x[1] for x in rep["freq"]], "o-", color="#f0c040", lw=2,
-           label="model, SRA = VTA + X  (X = %.1f\u00b0)" % rep["X"])
+           label=("model, cartridge SRA %.1f\u00b0 (error %+.1f\u00b0 at the null)" % (rep["cart_sra"], rep["sra_err_1k"]))
+           if bf else "model, SRA = VTA + X  (X = %.1f\u00b0)" % rep["X"])
     b.plot([x[0] / 1000 for x in rep["freq_matched"]], [x[1] for x in rep["freq_matched"]], "s--", color=cm, lw=1.5,
-           label="model, SRA matched (no shift)")
+           label="model, SRA error zero (no shift)" if bf else "model, SRA matched (no shift)")
     b.plot([rep["sum_lo"] / 1000, rep["sum_hi"] / 1000], [rep["null_lo"], rep["null_hi"]], "D", color="#5cb85c", ms=11,
            mec=fg, label="measured nulls")
     if rep.get("whatif"):
         b.plot([rep["sum_lo"] / 1000, rep["sum_hi"] / 1000], [rep["n1_model"], rep["n5_model"]], "o", color="#f0c040",
                ms=9, mec=fg, label="model nulls (what-if)")
-    b.axhline(rep["vta_match"], color=cm, ls=":", lw=1)
-    b.text(fs[-1], rep["vta_match"], "VTA where SRA = cut SRA ", ha="right", va="bottom", color=cm, fontsize=9)
+    ym = rep["band_match"] if bf else rep["vta_match"]
+    b.axhline(ym, color=cm, ls=":", lw=1)
+    b.text(fs[-1], ym, ("band where SRA error = 0 " if bf else "VTA where SRA = cut SRA "), ha="right", va="bottom",
+           color=cm, fontsize=9)
     b.set_xscale("log")
     ticks = [0.5, 1, 2, 3, 5, 7, 10]
     b.set_xticks(ticks)
     b.set_xticklabels([f"{t:g}" for t in ticks])
     b.set_xlabel("sum frequency [kHz]")
-    b.set_ylabel("null VTA [\u00b0]")
+    b.set_ylabel("null band angle [\u00b0]" if bf else "null VTA [\u00b0]")
     b.set_title("Null angle vs frequency")
-    leg = b.legend(facecolor=bg, edgecolor=grid_c, loc="lower left")
+    leg = b.legend(facecolor=bg, edgecolor=grid_c, loc="upper right", bbox_to_anchor=(1.0, 0.9) if bf else None) if bf else b.legend(facecolor=bg, edgecolor=grid_c, loc="lower left")
     for t in leg.get_texts():
         t.set_color(fg)
     fig.subplots_adjust(left=0.06, right=0.985, top=0.97, bottom=0.12, wspace=0.18)
