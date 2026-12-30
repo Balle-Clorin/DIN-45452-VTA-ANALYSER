@@ -505,10 +505,22 @@ file_key = f"{uploaded.name}|{uploaded.size}|{getattr(uploaded, 'file_id', '')}"
 
 def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
     """Headline numbers, warnings, plot, tables, log and PNG download of one analysed band group."""
-    # remember the null of this group for the SRA section
+    # which null goes to the SRA section: the DIN value, the parabolic value or one set by hand
+    kmode, kval = f"nullmode_{tag}", f"nullval_{tag}"
+    st.session_state.setdefault(kmode, "DIN 45 452")
+    st.session_state.setdefault(kval, float(round(res['vta_din'], 2)))
+    sel = st.radio("Null used for the SRA calculation", ["DIN 45 452", "Parabolic", "Manual"], horizontal=True,
+                   key=kmode, help="The DIN interpolation and the parabola can both miss when the null is very sharp or "
+                                   "the curve is asymmetric. Choose Manual and type the angle you read from the plot.")
+    if sel == "Manual":
+        null_used = float(st.number_input("Manual null (\u00b0)", 3.0, 40.0, step=0.05, format="%.2f", key=kval))
+    elif sel == "Parabolic":
+        null_used = float(res['vta_interp'])
+    else:
+        null_used = float(res['vta_din'])
     st.session_state.setdefault("nulls", {})[int(round(res['f_sum'] / 100.0))] = dict(
         sum=float(res['f_sum']), f_low=float(res['f_low']), f_high=float(res['f_high']),
-        null=float(res['vta_din']), file=file_key, name=uploaded.name,
+        null=null_used, file=file_key, name=uploaded.name,
         angles=[float(r['angle']) for r in res['results']],
         im=[100.0 * 10 ** (r['rel_avg'] / 20.0) for r in res['results']])
 
@@ -537,6 +549,10 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
     fig = plot_results(res, plot_title="DIN 45 452 \u2014 VTA Intermodulation Curve",
                         description=description, wav_name=uploaded.name,
                         f_low_nom=f_low_nom, f_high_nom=f_high_nom, record_name=record_name)
+    if sel != "DIN 45 452":
+        fig.axes[0].axvline(null_used, color='#ff8c00', lw=1.8, ls='--', zorder=7)
+        fig.axes[0].text(null_used, fig.axes[0].get_ylim()[1], f" {sel.lower()} null {null_used:.2f}\u00b0 (used for SRA)",
+                         color='#ff8c00', va='top', ha='left', fontsize=9, zorder=7)
     st.pyplot(fig, width='stretch')
 
     with st.expander("Per-band measurement table"):
