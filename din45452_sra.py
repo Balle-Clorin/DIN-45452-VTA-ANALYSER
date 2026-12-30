@@ -338,13 +338,13 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
     g = rep["grid"]
     lab_lo = f"{_khz(rep['sum_lo'])} sum ({rep['pair_lo'][0]:.0f} + {rep['pair_lo'][1]:.0f} Hz)"
     lab_hi = f"{_khz(rep['sum_hi'])} sum ({rep['pair_hi'][0]:.0f} + {rep['pair_hi'][1]:.0f} Hz)"
-    a.plot(g, rep["curves"]["lo"], color=c1, lw=2, label=lab_lo)
-    a.plot(g, rep["curves"]["hi"], color=c5, lw=2, label=lab_hi)
+    a.plot(g, rep["curves"]["lo"], color=c1, lw=2, label=lab_lo.replace(" (", "\n("))
+    a.plot(g, rep["curves"]["hi"], color=c5, lw=2, label=lab_hi.replace(" (", "\n("))
     if measured:
         for col, key, lab in ((c1, "lo", lab_lo), (c5, "hi", lab_hi)):
             if measured.get(key) is not None:
                 ang_, im_ = measured[key]
-                a.plot(ang_, im_, "o:", color=col, lw=1.6, ms=8, mec=fg, label="measured, " + lab.split(" (")[0])
+                a.plot(ang_, im_, "o:", color=col, lw=1.6, ms=8, mec=fg, label="measured\n" + lab.split(" (")[0])
     for col, key, mkey in ((c1, "null_lo", "n1_model"), (c5, "null_hi", "n5_model")):
         xv = rep[mkey] if rep.get("whatif") else rep[key]       # what-if: the null of the model curve
         a.axvline(xv, color=col, ls="--", lw=1)
@@ -355,21 +355,21 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
         a.set_xlabel("playback VTA [\u00b0]  (SRA = VTA + %.1f\u00b0)" % rep["X"])
     a.set_ylabel("IM sum product [%]")
     if rep.get("whatif"):
-        a.set_title("IM vs VTA: what-if model (lines)" + (" and measured bands (dots)" if measured else ""))
+        a.set_title(("IM vs band angle" if bf else "IM vs VTA") + ": what-if model (lines)" + (" and measured bands (dots)" if measured else ""))
     else:
-        a.set_title("IM vs VTA: model (lines) and measured bands (dots)" if measured else
+        a.set_title(("IM vs band angle" if bf else "IM vs VTA") + ": model (lines) and measured bands (dots)" if measured else
                     "Model: IM vs VTA, nulls at the measured angles")
-    leg = a.legend(facecolor=bg, edgecolor=grid_c, loc="upper center", fontsize=9)
+    leg = a.legend(facecolor=bg, edgecolor=grid_c, loc="upper center", fontsize=8, labelspacing=0.5, borderpad=0.5)
     for t in leg.get_texts():
         t.set_color(fg)
     if measured:
         a.autoscale()
     fs = [x[0] / 1000 for x in rep["freq"]]
     b.plot(fs, [x[1] for x in rep["freq"]], "o-", color="#f0c040", lw=2,
-           label=("model, cartridge SRA %.1f\u00b0 (error %+.1f\u00b0 at the null)" % (rep["cart_sra"], rep["sra_err_1k"]))
+           label=("model\ncartridge SRA %.1f\u00b0\n(error %+.1f\u00b0 at the null)" % (rep["cart_sra"], rep["sra_err_1k"]))
            if bf else "model, SRA = VTA + X  (X = %.1f\u00b0)" % rep["X"])
     b.plot([x[0] / 1000 for x in rep["freq_matched"]], [x[1] for x in rep["freq_matched"]], "s--", color=cm, lw=1.5,
-           label="model, SRA error zero (no shift)" if bf else "model, SRA matched (no shift)")
+           label="model, SRA error\nzero (no shift)" if bf else "model, SRA matched (no shift)")
     b.plot([rep["sum_lo"] / 1000, rep["sum_hi"] / 1000], [rep["null_lo"], rep["null_hi"]], "D", color="#5cb85c", ms=11,
            mec=fg, label="measured nulls")
     if rep.get("whatif"):
@@ -386,7 +386,7 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
     b.set_xlabel("sum frequency [kHz]")
     b.set_ylabel("null band angle [\u00b0]" if bf else "null VTA [\u00b0]")
     b.set_title("Null angle vs frequency")
-    leg = b.legend(facecolor=bg, edgecolor=grid_c, loc="upper right", bbox_to_anchor=(1.0, 0.9) if bf else None) if bf else b.legend(facecolor=bg, edgecolor=grid_c, loc="lower left")
+    leg = b.legend(facecolor=bg, edgecolor=grid_c, loc="upper right", bbox_to_anchor=(1.0, 0.92), fontsize=8, labelspacing=0.5) if bf else b.legend(facecolor=bg, edgecolor=grid_c, loc="lower left")
     for t in leg.get_texts():
         t.set_color(fg)
     fig.subplots_adjust(left=0.06, right=0.985, top=0.97, bottom=0.12, wspace=0.18)
