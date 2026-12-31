@@ -14,7 +14,8 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.patches import FancyBboxPatch
 
-from din45452_sra import report_band as sra_report_band, plot_report as sra_plot_report
+from din45452_sra import (report_band as sra_report_band, plot_report as sra_plot_report,
+                          distortion_vs_frequency, plot_distortion, SIM_FREQS)
 from din45452_core import (
     analyse, parabola_curve, find_parts,
     DEFAULT_BAND_ANGLES,
@@ -411,6 +412,65 @@ st.caption(
 EXPL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explanation")
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def run_distortion(vta_err, sra_err, freqs, rad_mm, v_cms, L, r):
+    return distortion_vs_frequency(vta_err, sra_err, list(freqs), rad_mm=rad_mm, v_cms=v_cms, L=L, r=r)
+
+
+def show_simulation():
+    """Optional simulation: 2nd harmonic and DIN IM distortion against frequency for chosen VTA / SRA errors."""
+    st.header("Simulation: distortion against frequency")
+    st.markdown(
+        "Distortion of a vertically modulated groove (the DIN 45 452 type of signal) as a function of frequency, for "
+        "a combination of **VTA error** and **SRA error** (playback minus cut angle, in degrees) that you choose. "
+        "Same groove model as the SRA analysis: rigid line-contact stylus, 45/45 groove. Left: second harmonic of one "
+        "tone. Right: the DIN intermodulation product f1+f2 relative to f1 (f2/f1 = 630/370) against the sum frequency."
+    )
+    defaults = [(True, 0.0, 0.0), (True, 2.0, 2.0), (True, 6.0, 3.0), (False, 2.0, 0.0)]
+    combos = []
+    cols = st.columns(4)
+    for k, (c, (on0, v0, s0)) in enumerate(zip(cols, defaults)):
+        with c:
+            on = st.checkbox(f"Curve {k + 1}", value=on0, key=f"sim_on{k}")
+            ve = st.number_input("VTA error (\u00b0)", -15.0, 15.0, v0, 0.5, key=f"sim_v{k}")
+            se = st.number_input("SRA error (\u00b0)", -15.0, 15.0, s0, 0.5, key=f"sim_s{k}")
+            if on:
+                combos.append((float(ve), float(se)))
+    o1, o2 = st.columns(2)
+    ylog = o1.checkbox("Logarithmic distortion axis", value=False, key="sim_ylog")
+    with o2.expander("Groove and stylus settings"):
+        g1, g2 = st.columns(2)
+        rad = g1.number_input("Groove radius (mm)", 50.0, 150.0, 120.0, 5.0, key="sim_rad")
+        vel = g2.number_input("Peak velocity per tone (cm/s)", 0.5, 15.0, 3.8, 0.1, key="sim_vel")
+        g3, g4 = st.columns(2)
+        Ls = g3.number_input("Contact line length L (\u00b5m)", 0.0, 60.0, 38.0, 1.0, key="sim_L")
+        rs = g4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sim_r")
+    if not combos:
+        st.info("Tick at least one curve.")
+        return
+    curves = []
+    with st.spinner("Simulating..."):
+        for ve, se in combos:
+            h, i = run_distortion(ve, se, tuple(SIM_FREQS), float(rad), float(vel), float(Ls), float(rs))
+            curves.append(dict(label=f"VTA error {ve:g}\u00b0, SRA error {se:g}\u00b0", hd2=h, imd=i))
+    setup = (f"groove model: rigid stylus, contact line {Ls:g} \u00b5m, ridge {rs:g} \u00b5m, groove radius {rad:g} mm, "
+             f"{vel:g} cm/s peak per tone, vertical modulation; cut VTA 15\u00b0, cut SRA 91\u00b0 assumed")
+    fig = plot_distortion(list(SIM_FREQS), curves, ylog=bool(ylog), setup=setup)
+    st.pyplot(fig, width='stretch')
+    sb = io.BytesIO()
+    fig.savefig(sb, format="png", dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    st.download_button("Download plot as PNG", data=sb.getvalue(), file_name="din45452_distortion_simulation.png",
+                       mime="image/png", key="sim_png")
+    st.caption(
+        "How to read it: a VTA error gives a distortion that is nearly the same at all frequencies, an SRA error gives "
+        "a distortion that grows with frequency, and the tracing distortion of the stylus (error zero) grows with "
+        "frequency too. The signs of the errors give the same distortion in this symmetric vertical model, so only "
+        "their size matters here. This is a simulation of an ideal rigid stylus; the measured distortion is higher "
+        "(vinyl compliance, record distortion, stylus wear, noise)."
+    )
+
+
 def show_explanation():
     """Render explanation/din45452_null_vs_frequency_SRA.md with its figures in the main area."""
     import re
@@ -434,6 +494,14 @@ def show_explanation():
         st.markdown(tail)
 
 
+view = st.sidebar.radio("View", ["Analyser", "Simulation", "Explanation"], horizontal=True, key="main_view")
+if view == "Explanation":
+    show_explanation()
+    st.stop()
+if view == "Simulation":
+    show_simulation()
+    st.stop()
+
 REC_FLAT = "Flat (bypass phono stage) \u2013 recommended"
 REC_RIAA = "RIAA-equalised (apply inverse RIAA)"
 rec_type = st.sidebar.radio("Recording type", [REC_FLAT, REC_RIAA], key="rec_type",
@@ -455,11 +523,6 @@ else:
         "*RIAA-equalised* in the sidebar and the inverse RIAA curve is applied for you.",
         icon="\u26a0\ufe0f",
     )
-
-view = st.sidebar.radio("View", ["Analyser", "Explanation"], horizontal=True, key="main_view")
-if view == "Explanation":
-    show_explanation()
-    st.stop()
 
 with st.sidebar:
     st.header("Upload")

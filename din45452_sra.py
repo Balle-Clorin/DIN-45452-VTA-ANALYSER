@@ -110,6 +110,39 @@ def im_percent(f1, f2, vta, sra, cut_vta, cut_sra=92.0, L=38.0, r=2.5, rad_mm=No
     return 100.0 * s[int(round((f1 + f2) * T))] / s[int(round(f1 * T))]
 
 
+
+# ----------------------------------------------------------------------------- distortion vs frequency (simulation)
+def harmonic2_percent(f, vta, sra, cut_vta, cut_sra=92.0, L=38.0, r=2.5, rad_mm=120.0, rpm=100.0 / 3.0,
+                      v_cms=3.8, S=17, E=41):
+    """Second harmonic of a single vertically modulated tone: |2f| / |f| in %, same groove model as im_percent."""
+    vrec = 2 * np.pi * rad_mm * 1000.0 * rpm / 60.0
+    g = 10.0 if f < 1000.0 else 50.0
+    f = g * round(f / g)
+    T = 1.0 / g
+    N = max(2048, 1 << int(np.ceil(np.log2(32.0 * f * T))))
+    xc = vrec * T * np.arange(N) / N
+    m = wall_fn(((f, v_cms * CM),), vrec)
+    kap = C45 * np.tan(np.radians(exact_angle(sra - cut_sra, cut_sra - 90.0)))
+    tv = np.tan(np.radians(exact_angle(vta - cut_vta, cut_vta)))
+    shift = np.zeros(N)
+    for _ in range(3 if tv != 0 else 1):
+        p = contact(xc + shift, m, kap, L, r, S, E)
+        shift = tv * (C45 * 2.0 * p)
+    s = np.abs(np.fft.rfft(p - p.mean())) / N * 2
+    return 100.0 * s[int(round(2 * f * T))] / s[int(round(f * T))]
+
+
+def distortion_vs_frequency(vta_err, sra_err, freqs, cut_vta=15.0, cut_sra=91.0, L=38.0, r=2.5, rad_mm=120.0,
+                            v_cms=3.8, ratio=630.0 / 370.0):
+    """Distortion [%] against frequency for a given VTA error and SRA error (playback minus cut, degrees).
+    freqs: tone frequencies for the 2nd harmonic AND the sum frequencies f1+f2 of the DIN pair (f2/f1 = ratio)
+    for the intermodulation product f1+f2 (relative to f1).  Returns (hd2, imd) arrays."""
+    vta, sra = cut_vta + vta_err, cut_sra + sra_err
+    kw = dict(L=L, r=r, rad_mm=rad_mm, v_cms=v_cms)
+    hd2 = np.array([harmonic2_percent(f, vta, sra, cut_vta, cut_sra, **kw) for f in freqs])
+    imd = np.array([im_percent(*scaled_pair(f, ratio), vta, sra, cut_vta, cut_sra, **kw) for f in freqs])
+    return hd2, imd
+
 # ----------------------------------------------------------------------------- null finder
 def find_null(fun, guess, step=2.0, refine=2):
     """Angle of the minimum of fun(angle): parabola through IM^2 at 5 points, refined around the result."""
@@ -409,4 +442,49 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
     for t in leg.get_texts():
         t.set_color(fg)
     fig.subplots_adjust(left=0.06, right=0.985, top=0.97, bottom=0.12, wspace=0.18)
+    return fig
+
+
+SIM_FREQS = (500.0, 750.0, 1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 7000.0, 10000.0)
+SIM_COLORS = ("#2e9e5b", "#1f77b4", "#e8a317", "#d62728")
+
+
+def plot_distortion(freqs, curves, style="dark", ylog=False, setup=""):
+    """Two panels: 2nd harmonic vs tone frequency and DIN IM product (f1+f2 relative to f1) vs sum frequency.
+    curves: list of dict(label, hd2, imd)."""
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker as mt
+    if style == "dark":
+        bg, fg, grid_c = "#1a1a2e", "#f5f5f0", "#555577"
+    else:
+        bg, fg, grid_c = "white", "#222222", "#cccccc"
+    fig, axs = plt.subplots(1, 2, figsize=(12.5, 5.2))
+    fig.patch.set_facecolor(bg)
+    ticks = [500, 1000, 2000, 3000, 5000, 7000, 10000]
+    for ax, key, title, xl in ((axs[0], "hd2", "2nd harmonic distortion", "tone frequency [kHz]"),
+                               (axs[1], "imd", "Intermodulation, DIN sum product f1+f2", "sum frequency f1+f2 [kHz]")):
+        ax.set_facecolor(bg)
+        for k, c in enumerate(curves):
+            ax.plot(freqs, c[key], "o-", color=SIM_COLORS[k % len(SIM_COLORS)], lw=2, ms=4, label=c["label"])
+        ax.set_xscale("log")
+        if ylog:
+            ax.set_yscale("log")
+        ax.set_xticks(ticks)
+        ax.xaxis.set_major_formatter(mt.FuncFormatter(lambda v, _: f"{v / 1000:g}"))
+        ax.xaxis.set_minor_formatter(mt.NullFormatter())
+        ax.set_xlabel(xl, color=fg)
+        ax.set_ylabel("distortion [%]", color=fg)
+        ax.set_title(title, color=fg)
+        ax.grid(color=grid_c, alpha=0.6)
+        ax.tick_params(colors=fg, which="both")
+        for sp in ax.spines.values():
+            sp.set_color(grid_c)
+        if not ylog:
+            ax.set_ylim(bottom=0)
+        leg = ax.legend(facecolor=bg, edgecolor=grid_c, loc="upper left", fontsize=9)
+        for t in leg.get_texts():
+            t.set_color(fg)
+    if setup:
+        fig.text(0.5, 0.005, setup, ha="center", va="bottom", fontsize=8, color=grid_c if style == "dark" else "#777777")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
     return fig
