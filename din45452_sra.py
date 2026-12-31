@@ -132,13 +132,59 @@ def harmonic2_percent(f, vta, sra, cut_vta, cut_sra=92.0, L=38.0, r=2.5, rad_mm=
     return 100.0 * s[int(round(2 * f * T))] / s[int(round(f * T))]
 
 
+SIM_MODES = {"vertical": "Vertical (L = \u2212R, DIN test record)",
+             "right": "One channel only (stereo-like, right channel)",
+             "lateral": "Mono lateral (L = R)"}
+
+
+def _wall_paths(mode, tones, vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms, g, nmul, S=17, E=41):
+    """Stylus path of the right wall (what the right channel sees) for a vertical, single-channel or lateral groove.
+    Both walls are solved together; VTA error couples them through the vertical stylus motion (none for lateral).
+    Returns (spectrum of the right-channel path, N, T)."""
+    vrec = 2 * np.pi * rad_mm * 1000.0 * (100.0 / 3.0) / 60.0
+    T = 1.0 / g
+    N = max(2048, 1 << int(np.ceil(np.log2(nmul * T * (2 * tones[0] if len(tones) == 1 else sum(tones))))))
+    xc = vrec * T * np.arange(N) / N
+    m = wall_fn(tuple((f, v_cms * CM) for f in tones), vrec)
+    zero = lambda x: np.zeros_like(x)
+    mR, mL = {"lateral": (m, lambda x: -m(x)), "vertical": (m, m), "right": (m, zero)}[mode]
+    kap = C45 * np.tan(np.radians(exact_angle(sra - cut_sra, cut_sra - 90.0)))
+    tv = np.tan(np.radians(exact_angle(vta - cut_vta, cut_vta)))
+    pR = np.zeros(N)
+    pL = np.zeros(N)
+    for _ in range(3 if (tv != 0 and mode != "lateral") else 1):
+        shift = tv * (C45 * (pR + pL))
+        pR = contact(xc + shift, mR, kap, L, r, S, E)
+        pL = pR if mode == "vertical" else contact(xc + shift, mL, kap, L, r, S, E)
+    return np.abs(np.fft.rfft(pR - pR.mean())) / N * 2, T
+
+
+def sim_distortion(mode, kind, f, vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms, ratio=630.0 / 370.0):
+    """kind 'hd2': 2nd harmonic of a tone f; 'imd': DIN product f1+f2 relative to f1 for the sum frequency f.
+    Measured in the right channel, in %."""
+    if kind == "hd2":
+        g = 10.0 if f < 1000.0 else 50.0
+        f = g * round(f / g)
+        sp, T = _wall_paths(mode, (f,), vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms, g, 32.0)
+        return 100.0 * sp[int(round(2 * f * T))] / sp[int(round(f * T))]
+    f1, f2 = scaled_pair(f, ratio)
+    g = 10.0 if f2 < 2000.0 else 50.0
+    f1, f2 = g * round(f1 / g), g * round(f2 / g)
+    sp, T = _wall_paths(mode, (f1, f2), vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms, g, 16.0)
+    return 100.0 * sp[int(round((f1 + f2) * T))] / sp[int(round(f1 * T))]
+
+
 def distortion_vs_frequency(vta_err, sra_err, freqs, cut_vta=15.0, cut_sra=91.0, L=38.0, r=2.5, rad_mm=120.0,
-                            v_cms=3.8, ratio=630.0 / 370.0):
+                            v_cms=3.8, ratio=630.0 / 370.0, mode="vertical"):
     """Distortion [%] against frequency for a given VTA error and SRA error (playback minus cut, degrees).
     freqs: tone frequencies for the 2nd harmonic AND the sum frequencies f1+f2 of the DIN pair (f2/f1 = ratio)
     for the intermodulation product f1+f2 (relative to f1).  Returns (hd2, imd) arrays."""
     vta, sra = cut_vta + vta_err, cut_sra + sra_err
     kw = dict(L=L, r=r, rad_mm=rad_mm, v_cms=v_cms)
+    if mode != "vertical":
+        hd2 = np.array([sim_distortion(mode, "hd2", f, vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms) for f in freqs])
+        imd = np.array([sim_distortion(mode, "imd", f, vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms, ratio) for f in freqs])
+        return hd2, imd
     hd2 = np.array([harmonic2_percent(f, vta, sra, cut_vta, cut_sra, **kw) for f in freqs])
     imd = np.array([im_percent(*scaled_pair(f, ratio), vta, sra, cut_vta, cut_sra, **kw) for f in freqs])
     return hd2, imd
@@ -446,7 +492,7 @@ def plot_report(rep, style="dark", measured=None, wav_name=None):
 
 
 SIM_FREQS = (500.0, 750.0, 1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 7000.0, 10000.0)
-SIM_COLORS = ("#2e9e5b", "#1f77b4", "#e8a317", "#d62728")
+SIM_COLORS = ("#2e9e5b", "#1f77b4", "#e8a317", "#d62728", "#9467bd")
 
 
 def plot_distortion(freqs, curves, style="dark", ylog=False, setup=""):

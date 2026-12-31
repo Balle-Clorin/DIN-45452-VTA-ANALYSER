@@ -15,7 +15,7 @@ import matplotlib.ticker as mticker
 from matplotlib.patches import FancyBboxPatch
 
 from din45452_sra import (report_band as sra_report_band, plot_report as sra_plot_report,
-                          distortion_vs_frequency, plot_distortion, SIM_FREQS)
+                          distortion_vs_frequency, plot_distortion, SIM_FREQS, SIM_MODES)
 from din45452_core import (
     analyse, parabola_curve, find_parts,
     DEFAULT_BAND_ANGLES,
@@ -413,8 +413,8 @@ EXPL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explanation
 
 
 @st.cache_data(show_spinner=False, max_entries=64)
-def run_distortion(vta_err, sra_err, freqs, rad_mm, v_cms, L, r):
-    return distortion_vs_frequency(vta_err, sra_err, list(freqs), rad_mm=rad_mm, v_cms=v_cms, L=L, r=r)
+def run_distortion(vta_err, sra_err, freqs, rad_mm, v_cms, L, r, mode="vertical"):
+    return distortion_vs_frequency(vta_err, sra_err, list(freqs), rad_mm=rad_mm, v_cms=v_cms, L=L, r=r, mode=mode)
 
 
 def show_simulation():
@@ -426,9 +426,11 @@ def show_simulation():
         "Same groove model as the SRA analysis: rigid line-contact stylus, 45/45 groove. Left: second harmonic of one "
         "tone. Right: the DIN intermodulation product f1+f2 relative to f1 (f2/f1 = 630/370) against the sum frequency."
     )
-    defaults = [(True, 0.0, 0.0), (True, 2.0, 2.0), (True, 6.0, 3.0), (False, 2.0, 0.0)]
+    mode = st.selectbox("Signal", list(SIM_MODES), format_func=lambda k: SIM_MODES[k], key="sim_mode",
+                        help="Vertical: the DIN 45 452 test bands. One channel only: a stereo-like signal. Mono lateral: L = R.")
+    defaults = [(True, 0.0, 0.0), (True, 2.0, 2.0), (True, 6.0, 3.0), (True, 6.0, 0.0), (True, 0.0, 6.0)]
     combos = []
-    cols = st.columns(4)
+    cols = st.columns(5)
     for k, (c, (on0, v0, s0)) in enumerate(zip(cols, defaults)):
         with c:
             on = st.checkbox(f"Curve {k + 1}", value=on0, key=f"sim_on{k}")
@@ -451,10 +453,10 @@ def show_simulation():
     curves = []
     with st.spinner("Simulating..."):
         for ve, se in combos:
-            h, i = run_distortion(ve, se, tuple(SIM_FREQS), float(rad), float(vel), float(Ls), float(rs))
+            h, i = run_distortion(ve, se, tuple(SIM_FREQS), float(rad), float(vel), float(Ls), float(rs), mode)
             curves.append(dict(label=f"VTA error {ve:g}\u00b0, SRA error {se:g}\u00b0", hd2=h, imd=i))
     setup = (f"groove model: rigid stylus, contact line {Ls:g} \u00b5m, ridge {rs:g} \u00b5m, groove radius {rad:g} mm, "
-             f"{vel:g} cm/s peak per tone, vertical modulation; cut VTA 15\u00b0, cut SRA 91\u00b0 assumed")
+             f"{vel:g} cm/s peak per tone, signal: {SIM_MODES[mode].split(' (')[0].lower()}, right channel; cut VTA 15\u00b0, cut SRA 91\u00b0 assumed")
     fig = plot_distortion(list(SIM_FREQS), curves, ylog=bool(ylog), setup=setup)
     st.pyplot(fig, width='stretch')
     sb = io.BytesIO()
@@ -465,8 +467,10 @@ def show_simulation():
     st.caption(
         "How to read it: a VTA error gives a distortion that is nearly the same at all frequencies, an SRA error gives "
         "a distortion that grows with frequency, and the tracing distortion of the stylus (error zero) grows with "
-        "frequency too. The signs of the errors give the same distortion in this symmetric vertical model, so only "
-        "their size matters here. This is a simulation of an ideal rigid stylus; the measured distortion is higher "
+        "frequency too. The signs of the errors give the same distortion in this symmetric model, so only their size "
+        "matters. The VTA error acts through the vertical motion of the stylus: full for vertical modulation, about half for "
+        "one channel only, none for mono lateral. SRA error and tracing distortion do not depend on the signal type, so "
+        "at high frequencies the three signals give almost the same result. This is a simulation of an ideal rigid stylus; the measured distortion is higher "
         "(vinyl compliance, record distortion, stylus wear, noise)."
     )
 
