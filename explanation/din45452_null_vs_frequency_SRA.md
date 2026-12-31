@@ -12,7 +12,7 @@ This is not a new finding. Reviews of the early 1980s (*High Fidelity*, 1981, "E
 
 ## 2. What the DIN test measures
 
-**Recording.** Record the test record through a flat (bypass) phono stage, not RIAA-equalised. RIAA weights each frequency differently, so the tones and the sum product are scaled differently and the IM percentages and null angles come out wrong.
+**Recording.** A flat recording (bypass phono stage) is preferred. If the file was recorded through a normal RIAA phono preamp, choose *RIAA-equalised* in the app (or set `RIAA = True` in the PC script) and the inverse RIAA curve is applied to the file first. RIAA scales the tones and the sum product by different factors, but the same factor for every band of a track, so the null angles barely change; the IM percentages and the model fit do. Any deviation of the preamp from the exact RIAA curve goes straight into the IM percentages, and an extra rumble (IEC) filter or tone controls are not corrected.
 
 Each band of the record carries two tones (Part II: 370 + 630 Hz, Part I: 1850 + 3150 Hz) cut with vertical (depth) modulation at a different recording angle, the band angle: 6°, 10°, … 30°. The cartridge stays where it is. The playback chain measures the sum product (1000 Hz or 5000 Hz) relative to the lower tone, with both channels in anti-phase and no playback equalisation. The band with the lowest product is the best match to the VTA of the cartridge. The angle is interpolated between the lowest band A and its neighbour B with the DIN formula, **angle = δ_A ± 4° × A/(A+B)**, using linear % values, not dB. For a very sharp null with equal neighbours that formula can lean to one side; a parabola, or reading the angle by eye, is then more reliable.
 
@@ -105,7 +105,7 @@ Only the two null angles are taken from the recording. The model curves in the l
 - The stylus is rigid and the vinyl is not: real compliance and other effects are not included, so the model's mismatch terms are upper bounds.
 - The SRA error does not depend on the assumed cut X. The cartridge SRA does, degree for degree. I assume 91° SRA at 15° VTA for the DIN record (cut X 76°) and that this relation holds for all bands; I have not verified either from a specification of the record.
 - The sign of the SRA error rests on that assumption: that the cut SRA rises with the band angle. If the cut SRA were the same for all bands, the model gives no null shift at all.
-- The result also depends on the contact line length, the ridge radius, the radius and the level of the test bands. These are inputs in the software.
+- The result also depends on the contact line length, the ridge radius, the groove radius and the level of the test bands. The radius of each band (142 to 129 mm on the 5 kHz track, 116 to 103 mm on the 1 kHz track) and the peak velocity of 3.8 cm/s are built into the software.
 - The model shows that an SRA error *can* give the observed size and direction of the shift. It does not exclude other explanations, for example the cantilever twisting that was proposed in 1981.
 
 Predictions that can be checked with a record player: (a) changing the arm height should move the 5 kHz null much more than the 1 kHz null, because it moves VTA and SRA together; (b) a stylus without a contact line, such as a conical one, should give nulls that lie much closer; (c) the cartridge SRA from the model should agree with a direct SRA measurement made with a mirror or gauge.
