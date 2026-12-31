@@ -182,7 +182,7 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
 
 @st.cache_data(show_spinner=False, max_entries=4)
 def run_analysis(_uploaded, file_key, band_angles, f_low_nom, f_high_nom,
-                 band_thresh_db, min_band_duration, skip_edges, channel, band_times=None):
+                 band_thresh_db, min_band_duration, skip_edges, channel, band_times=None, riaa=False):
     """Run the analysis once per (file, settings) and keep only the small
     result dict. `_uploaded` is excluded from hashing (leading underscore);
     `file_key` identifies the file instead. The upload is read in place, so
@@ -200,6 +200,7 @@ def run_analysis(_uploaded, file_key, band_angles, f_low_nom, f_high_nom,
         channel=channel,
         log=log_lines.append,
         band_times=band_times,
+        riaa=riaa,
     )
     _release_memory()
     return res, log_lines
@@ -293,16 +294,16 @@ def sra_section():
     L = d3.number_input("Contact line length L (\u00b5m)", 4.0, 60.0, 38.0, 1.0, key="sra_L",
                          help="MicroRidge/MicroLine about 38 \u00b5m, elliptical about 5 to 10, conical 0.")
     r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sra_r")
-    e1, e2 = st.columns(2)
-    rad = e1.number_input("Groove radius of the test bands (mm)", 50.0, 150.0, 100.0, 5.0, key="sra_rad")
-    vel = e2.number_input("Peak velocity per tone (cm/s)", 0.5, 15.0, 3.8, 0.1, key="sra_vel")
+    rad, vel = None, 3.8
+    st.caption("Groove radius of each test band (142 to 129 mm on the 5 kHz track, 116 to 103 mm on the 1 kHz track) and "
+               "peak velocity 3.8 cm/s are built in for the DIN 45 452 record.")
     if s_hi < 1.5 * s_lo:
         st.warning("The two sum frequencies are close together: the null shift between them is then small and the "
                    "result is poorly determined. Use two parts that are well apart (for example 1 and 5 kHz).")
     pl, ph = (float(f1a), float(f2a)), (float(f1b), float(f2b))
     if st.button("Calculate SRA", key="sra_go", type="primary"):
         with st.spinner("Fitting the groove model (about 20 s)..."):
-            rep = run_band(float(na), float(nb), float(cut_x), float(L), float(r_t), float(rad), float(vel), pl, ph)
+            rep = run_band(float(na), float(nb), float(cut_x), float(L), float(r_t), rad, float(vel), pl, ph)
         st.session_state["sra_rep"] = rep
         st.session_state["wi_err"] = float(round(rep["sra_err_1k"], 2))
         st.session_state["wi_sra"] = float(round(rep["cart_sra"], 2))
@@ -363,7 +364,7 @@ def sra_section():
     if abs(err_w - base_err) > 0.02:
         with st.spinner("Drawing the model for the new SRA error (a few seconds)..."):
             fitkey = dict(X_model=float(rep["X_model"]), c_model=float(rep["c_model"]), sra_err_1k=base_err)
-            rep_w = run_band(float(na), float(nb), float(cut_x), float(L), float(r_t), float(rad), float(vel), pl, ph,
+            rep_w = run_band(float(na), float(nb), float(cut_x), float(L), float(r_t), rad, float(vel), pl, ph,
                              fit=fitkey, err=err_w)
         st.caption(f"What-if: the model nulls are now {rep_w['n1_model']:.2f}\u00b0 and {rep_w['n5_model']:.2f}\u00b0 "
                    f"(shift {rep_w['n5_model'] - rep_w['n1_model']:+.2f}\u00b0), your measured nulls are {na:.2f}\u00b0 "
@@ -388,8 +389,8 @@ def sra_section():
     st.download_button("Download SRA plot as PNG", data=sb.getvalue(), file_name="din45452_sra_null_vs_frequency.png",
                        mime="image/png", key="sra_png")
     st.caption(
-        "The result depends on the model: a rigid stylus (no vinyl compliance), the contact length and radius entered, "
-        "and the radius and level of the DIN bands. The shift between the two nulls fixes the SRA error, which does not "
+        "The result depends on the model: a rigid stylus (no vinyl compliance), the contact length and ridge radius entered, "
+        "and the groove radius and level (3.8 cm/s) of the DIN bands, which are built in. The shift between the two nulls fixes the SRA error, which does not "
         "depend on the assumed cut X. The cartridge SRA follows the cut X degree for degree, and assumes that the cut SRA "
         "rises with the band angle (cut SRA = cut VTA + cut X) for all bands."
     )
@@ -433,13 +434,27 @@ def show_explanation():
         st.markdown(tail)
 
 
-st.warning(
-    "**Use a FLAT recording, NOT RIAA-equalised.** Record the test record through a flat (bypass) phono stage, or a "
-    "phono preamp with RIAA switched off, so the signal is the raw cartridge output. RIAA equalisation boosts and cuts "
-    "each frequency differently, so the tones and the sum product are weighted differently and the IM percentages and "
-    "null angles are wrong. If you have already equalised the recording, the results cannot be trusted.",
-    icon="\u26a0\ufe0f",
-)
+REC_FLAT = "Flat (bypass phono stage) \u2013 recommended"
+REC_RIAA = "RIAA-equalised (apply inverse RIAA)"
+rec_type = st.sidebar.radio("Recording type", [REC_FLAT, REC_RIAA], key="rec_type",
+                            help="Flat: raw cartridge signal, used as is. RIAA: the file was recorded through a normal "
+                                 "RIAA phono preamp; the inverse RIAA curve is applied to the file before analysis.")
+riaa = (rec_type == REC_RIAA)
+if riaa:
+    st.info(
+        "**RIAA-equalised recording: the inverse RIAA curve is applied** to the file before the analysis, to recover "
+        "the flat cartridge signal. This works only if the preamp's RIAA curve is accurate and the recording was not "
+        "otherwise equalised (no IEC/rumble filter, no tone controls). A flat recording is still the more reliable "
+        "choice, because any preamp deviation from the exact RIAA curve goes straight into the IM percentages.",
+        icon="\u2139\ufe0f",
+    )
+else:
+    st.warning(
+        "**Flat recording expected (not RIAA).** Record the test record through a flat (bypass) phono stage, or a "
+        "phono preamp with RIAA switched off. If your recording was made through a normal RIAA preamp, choose "
+        "*RIAA-equalised* in the sidebar and the inverse RIAA curve is applied for you.",
+        icon="\u26a0\ufe0f",
+    )
 
 view = st.sidebar.radio("View", ["Analyser", "Explanation"], horizontal=True, key="main_view")
 if view == "Explanation":
@@ -448,8 +463,8 @@ if view == "Explanation":
 
 with st.sidebar:
     st.header("Upload")
-    uploaded = st.file_uploader("DIN 45 452 WAV recording (flat, NOT RIAA)", type=["wav"],
-                                help="Record through a flat / bypass phono stage. An RIAA-equalised recording gives wrong results.")
+    uploaded = st.file_uploader("DIN 45 452 WAV recording (flat or RIAA, set above)", type=["wav"],
+                                help="Flat / bypass recording preferred. For an RIAA-equalised recording choose RIAA above.")
 
     st.header("Test record")
     record_choice = st.selectbox("Record / tone pair", options=list(RECORD_PRESETS.keys()), index=0)
@@ -492,7 +507,7 @@ with st.sidebar:
     st.divider()
     st.caption(
         "Record all 7 bands of the chosen part (6\u00b0, 10\u00b0, 14\u00b0, 18\u00b0, 22\u00b0, 26\u00b0, 30\u00b0) "
-        "as one continuous WAV, FLAT / bypass phono preamp, NOT RIAA-equalised, both channels."
+        "as one continuous WAV, FLAT / bypass phono preamp (or RIAA-equalised, with the RIAA option selected), both channels."
     )
 
 if uploaded is None:
@@ -617,7 +632,7 @@ if auto:
                     res, log_lines = run_analysis(
                         uploaded, file_key, tuple(band_angles), p['f_low_nom'], p['f_high_nom'],
                         band_thresh_db, min_band_duration, skip_edges, channel,
-                        tuple(tuple(b) for b in p['bands']))
+                        tuple(tuple(b) for b in p['bands']), riaa)
                 except Exception as e:
                     st.error(f"Analysis of {p['name']} failed: {e}")
                     continue
@@ -628,7 +643,7 @@ else:
             res, log_lines = run_analysis(
                 uploaded, file_key, tuple(band_angles),
                 f_low_nom, f_high_nom,
-                band_thresh_db, min_band_duration, skip_edges, channel,
+                band_thresh_db, min_band_duration, skip_edges, channel, None, riaa,
             )
         except Exception as e:
             st.error(f"Analysis failed: {e}")

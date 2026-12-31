@@ -291,6 +291,39 @@ def _part_name(f_sum):
     return f"{f_sum / 1000:.2g} kHz sum"
 
 
+# ── RIAA ──────────────────────────────────────────────────────────────────
+def riaa_playback_gain(f):
+    """Magnitude of the RIAA playback (de-emphasis) curve, 1.0 at 1 kHz (time constants 3180/318/75 us)."""
+    def mag(x):
+        w = 2 * np.pi * np.asarray(x, dtype=float)
+        return np.sqrt(1 + (w * 318e-6) ** 2) / (np.sqrt(1 + (w * 3180e-6) ** 2) * np.sqrt(1 + (w * 75e-6) ** 2))
+    return mag(f) / mag(1000.0)
+
+
+def inverse_riaa_filter(data, fs, ntaps=16385):
+    """Undo RIAA playback equalisation (apply the RIAA record pre-emphasis) so that a recording made through a
+    phono preamp becomes the flat cartridge signal. Linear-phase FIR, exact magnitude, delay compensated.
+    `data` is (samples, channels) float32; it is filtered in place block by block."""
+    nfft = 1 << 16
+    fgrid = np.fft.rfftfreq(nfft, 1.0 / fs)
+    h = np.fft.irfft(1.0 / riaa_playback_gain(fgrid), nfft)
+    h = np.roll(h, ntaps // 2)[:ntaps] * np.hanning(ntaps)
+    half = ntaps // 2
+    step = nfft - ntaps + 1
+    H = np.fft.rfft(h, nfft)
+    n = data.shape[0]
+    for ch in range(data.shape[1]):
+        x = data[:, ch].astype(np.float64)
+        y = np.zeros(n + ntaps - 1)
+        for i in range(0, n, step):
+            seg = x[i:i + step]
+            y[i:i + len(seg) + ntaps - 1] += np.fft.irfft(np.fft.rfft(seg, nfft) * H, nfft)[:len(seg) + ntaps - 1]
+        data[:, ch] = y[half:half + n]
+        del x, y
+    return data
+
+
+
 def find_parts(audio_path_or_buffer,
                band_thresh_db=DEFAULT_BAND_THRESH_DB,
                min_band_duration=DEFAULT_MIN_BAND_DURATION,
@@ -386,7 +419,8 @@ def analyse(audio_path_or_buffer,
             channel=DEFAULT_CHANNEL,
             amp_method=AMP_METHOD,
             log=None,
-            band_times=None) -> dict:
+            band_times=None,
+            riaa=False) -> dict:
     """
     Load WAV (path or file-like/buffer), detect bands, measure IM, and
     return a results dict. `log`, if given, is a callable(str) used instead
@@ -401,8 +435,11 @@ def analyse(audio_path_or_buffer,
     # ── Load ──────────────────────────────────────────────────────────────
     data, fs = sf.read(audio_path_or_buffer, always_2d=True, dtype='float32')
     n_ch     = data.shape[1]
+    if riaa:
+        inverse_riaa_filter(data, fs)
     data    /= (max(float(data.max()), -float(data.min())) + 1e-12)   # in place, no copy
 
+    _log("Recording type: RIAA-equalised, inverse RIAA applied" if riaa else "Recording type: flat")
     _log(f"Sample rate: {fs} Hz")
     _log(f"Duration   : {data.shape[0]/fs:.1f} s")
     _log(f"Channels   : {n_ch}")

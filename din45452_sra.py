@@ -72,10 +72,26 @@ def exact_angle(err, cut_tilt):
     return float(np.degrees(np.arctan(np.tan(np.radians(cut_tilt + err)) - np.tan(np.radians(cut_tilt)))))
 
 
-def im_percent(f1, f2, vta, sra, cut_vta, cut_sra=92.0, L=38.0, r=2.5, rad_mm=100.0, rpm=100.0 / 3.0,
+# Groove radius of the DIN 45 452 test bands (mm) per band angle; peak velocity 3.8 cm/s on all tracks.
+DIN_BAND_ANGLES = np.array([6.0, 10.0, 14.0, 18.0, 22.0, 26.0, 30.0])
+DIN_RADIUS_5K = np.array([142.0, 140.0, 138.0, 135.0, 133.0, 131.0, 129.0])    # 5 kHz IMD track (outer)
+DIN_RADIUS_1K = np.array([116.0, 114.0, 112.0, 110.0, 107.0, 105.0, 103.0])    # 1 kHz IMD track (inner)
+
+
+def din_radius(f_sum, band_angle):
+    """Groove radius [mm] of the test band with this band angle, for the 1 kHz track (sums below ~2.2 kHz)
+    or the 5 kHz track (higher sums)."""
+    tab = DIN_RADIUS_1K if f_sum < 2200.0 else DIN_RADIUS_5K
+    return float(np.interp(band_angle, DIN_BAND_ANGLES, tab))
+
+
+
+def im_percent(f1, f2, vta, sra, cut_vta, cut_sra=92.0, L=38.0, r=2.5, rad_mm=None, rpm=100.0 / 3.0,
                v_cms=3.8, N=None, S=17, E=41):
     """DIN IM = |f1+f2 product| / |f1 tone| in %, vertical (anti-phase) modulation, per wall peak velocity v_cms.
     The tones are snapped to a grid of 10 Hz (50 Hz above 2 kHz) so that the analysis window holds whole cycles."""
+    if rad_mm is None:      # DIN test record: radius of this band (model frame: band angle = BAND_C0 - tilt)
+        rad_mm = din_radius(f1 + f2, BAND_C0 - vta)
     vrec = 2 * np.pi * rad_mm * 1000.0 * rpm / 60.0
     g = 10.0 if f2 < 2000.0 else 50.0
     f1, f2 = g * round(f1 / g), g * round(f2 / g)
@@ -188,8 +204,8 @@ def _khz(f):
     return f"{f / 1000:.3g} kHz"
 
 
-def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=100.0, v_cms=3.8,
-           pair_lo=PAIR_1K, pair_hi=PAIR_5K, sums=None, fixed_X=None, fixed_c=None):
+def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=None, v_cms=3.8,
+           pair_lo=PAIR_1K, pair_hi=PAIR_5K, sums=None, fixed_X=None, fixed_c=None, grid_span=None):
     """Fit X and the cut VTA to the nulls of two tone pairs (lower and higher sum frequency), then the model
     curves for the figure. pair_lo / pair_hi are the measured (f1, f2) of the two parts."""
     kw = dict(L=L, r=r, rad_mm=rad_mm, v_cms=v_cms)
@@ -211,7 +227,10 @@ def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=1
     ratio = pair_lo[1] / pair_lo[0]
     nf = null_vs_frequency(X, c, cut_sra, sums, pairs=pairs, ratio=ratio, **kw)
     nf_matched = null_vs_frequency(None, c, cut_sra, sums, pairs=pairs, ratio=ratio, **kw)
-    grid = np.arange(min(null_lo, null_hi) - 8.0, max(null_lo, null_hi) + 8.0 + 1e-9, 1.0)
+    lo_g, hi_g = min(null_lo, null_hi) - 8.0, max(null_lo, null_hi) + 8.0
+    if grid_span is not None:
+        lo_g, hi_g = min(lo_g, grid_span[0]), max(hi_g, grid_span[1])
+    grid = np.arange(lo_g, hi_g + 1e-9, 1.0)
     curves = {nm: np.array([im_percent(*pair, v, v + X, c, cut_sra, **kw) for v in grid])
               for nm, pair in (("lo", pair_lo), ("hi", pair_hi))}
     sol.update(dict(cut_sra=cut_sra, L=L, r=r, rad_mm=rad_mm, v_cms=v_cms, null_lo=null_lo, null_hi=null_hi,
@@ -225,7 +244,7 @@ def report(null_lo, null_hi, cut_sra=92.0, cut_vta=None, L=38.0, r=2.5, rad_mm=1
 BAND_C0 = 40.0     # internal mirror constant: the model sweeps the PLAYBACK tilt, the record sweeps the CUT tilt
 
 
-def report_band(null_lo, null_hi, cut_x=76.0, L=38.0, r=2.5, rad_mm=100.0, v_cms=3.8,
+def report_band(null_lo, null_hi, cut_x=76.0, L=38.0, r=2.5, rad_mm=None, v_cms=3.8,
                 pair_lo=PAIR_1K, pair_hi=PAIR_5K, fit=None, err=None):
     """Fit in the frame of the test record. The x-axis is the band angle = the CUT VTA of the band, the cartridge is
     fixed, and the cut SRA of a band is its band angle + cut_x (cut_x = cut SRA - cut VTA of the record, 91 - 15 = 76).
@@ -245,10 +264,10 @@ def report_band(null_lo, null_hi, cut_x=76.0, L=38.0, r=2.5, rad_mm=100.0, v_cms
             n1v = null_angle(*pair_lo, Xm, fit["c_model"], 92.0, guess=C0 - null_lo, **kwn)[0]
             Xm += err - (n1v + Xm - 92.0)
         rv = report(C0 - null_lo, C0 - null_hi, 92.0, None, L, r, rad_mm, v_cms, pair_lo=pair_lo, pair_hi=pair_hi,
-                    fixed_X=Xm, fixed_c=fit["c_model"])
+                    fixed_X=Xm, fixed_c=fit["c_model"], grid_span=(C0 - 30.0, C0 - 6.0))
         wi = True
     else:
-        rv = report(C0 - null_lo, C0 - null_hi, 92.0, None, L, r, rad_mm, v_cms, pair_lo=pair_lo, pair_hi=pair_hi)
+        rv = report(C0 - null_lo, C0 - null_hi, 92.0, None, L, r, rad_mm, v_cms, pair_lo=pair_lo, pair_hi=pair_hi, grid_span=(C0 - 30.0, C0 - 6.0))
         wi = False
     n1b, n5b = C0 - rv["n1_model"], C0 - rv["n5_model"]
     e_lo = rv["sra_err_1k"]
