@@ -177,6 +177,43 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
     return fig
 
 
+def plot_phase_null(res: dict, record_name: str):
+    """The signed VTA part of the f1+f2 product against band angle; it crosses zero at the phase null."""
+    ph = res['phase']
+    angles = np.asarray(res['angles'], dtype=float)
+    vp = np.asarray(ph['vta_part'], dtype=float)
+    YEL, MAG = '#e8a317', '#e040fb'
+    fig, ax = plt.subplots(figsize=(6.2, 6))
+    fig.patch.set_facecolor(DARK)
+    ax.set_facecolor(DARK)
+    ax.grid(True, color='#333355', linewidth=0.5, linestyle='--', alpha=0.6)
+    ax.set_axisbelow(True)
+    ax.axhline(0, color=GREY, lw=1.0)
+    ax.plot(angles, vp, 'o-', color=YEL, lw=2.5, ms=8, label='f1+f2 sum product, VTA part', zorder=5)
+    ax.axvline(ph['null'], color=MAG, lw=1.4, ls='-.', zorder=4)
+    ax.plot([ph['null']], [0.0], 'o', color=MAG, ms=10, zorder=6)
+    span = float(np.max(vp) - np.min(vp)) or 1.0
+    ax.annotate(f"phase null\n{ph['null']:.1f}\u00b0", xy=(ph['null'], 0.0),
+                xytext=(ph['null'] + 1.5, -0.32 * span if vp[0] < vp[-1] else 0.32 * span),
+                color=MAG, fontsize=10, fontweight='bold',
+                arrowprops=dict(arrowstyle='->', color=MAG, lw=1.2))
+    ax.set_xlabel('Recording angle (\u00b0)', color=LIGHT, fontsize=12)
+    ax.set_ylabel(f"{_hz_label(res['f_sum'])} IM, VTA part  (%  re {_hz_label(res['f_low'])} tone, signed)",
+                  color=LIGHT, fontsize=12)
+    ax.set_xlim(4, 32)
+    x_ticks = np.arange(6, 31, 4)
+    ax.set_xticks(x_ticks)
+    ax.set_xticklabels([f'{a}\u00b0' for a in x_ticks], color=LIGHT, fontsize=10)
+    ax.tick_params(axis='y', colors=LIGHT, labelsize=10, labelcolor=LIGHT)
+    for sp in ax.spines.values():
+        sp.set_color('#444466')
+    ax.legend(loc='upper left', framealpha=0.25, facecolor=DARK, edgecolor='#555577', labelcolor=LIGHT, fontsize=9)
+    fig.suptitle('Phase null curve', color=LIGHT, fontsize=14, fontweight='bold', y=0.97)
+    ax.set_title(f"{record_name}  \u2014  crosses zero at the phase null", color=GREY, fontsize=9, pad=4)
+    plt.tight_layout()
+    return fig
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  ANALYSIS (cached)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -671,13 +708,22 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
         fig.axes[0].axvline(ph['null'], color='#e040fb', lw=1.4, ls='-.', zorder=6)
         fig.axes[0].text(ph['null'], fig.axes[0].get_ylim()[0], f" phase null {ph['null']:.1f}\u00b0", color='#e040fb',
                          va='bottom', ha='left', fontsize=9, zorder=7)
-    st.pyplot(fig, width='stretch')
+    if ph['ok']:
+        fig_ph = plot_phase_null(res, record_name)
+        col_l, col_r = st.columns([3, 2])
+        col_l.pyplot(fig, width='stretch')
+        col_r.pyplot(fig_ph, width='stretch')
+    else:
+        fig_ph = None
+        st.pyplot(fig, width='stretch')
     if ph['ok']:
         st.caption("Phase null: the distortion product f1+f2 has a part that reverses sign when the cartridge VTA passes "
                    "the recording angle (the VTA mismatch) and a part that does not (tracing and SRA). The phase null is "
                    "the angle where the reversing part is zero. It is found from the vertical (L\u2212R) signal, with the "
                    "direction of the reversing part taken from the data, so RIAA or other filtering in the recording "
-                   "chain does not matter. Used for the 1 kHz track only.")
+                   "chain does not matter. The yellow curve is the reversing part against band angle. A second VTA value "
+                   "for comparison with the DIN and parabolic values, and it can be chosen for the SRA calculation "
+                   "(1 kHz track only).")
 
     with st.expander("Per-band measurement table"):
         _t = _hz_label(res['f_low'])
@@ -707,6 +753,13 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
     st.download_button("Download plot as PNG", data=png_buf.getvalue(),
                         file_name=f"din45452_vta_curve_{int(round(res['f_sum']))}Hz.png", mime="image/png",
                         key=f"png_{tag}")
+    if fig_ph is not None:
+        ph_buf = io.BytesIO()
+        fig_ph.savefig(ph_buf, format="png", dpi=150, bbox_inches="tight", facecolor=fig_ph.get_facecolor())
+        plt.close(fig_ph)
+        st.download_button("Download phase null plot as PNG", data=ph_buf.getvalue(),
+                           file_name=f"din45452_phase_null_{int(round(res['f_sum']))}Hz.png", mime="image/png",
+                           key=f"pngph_{tag}")
 
 
 if auto:
