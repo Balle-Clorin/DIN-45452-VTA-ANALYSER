@@ -409,6 +409,103 @@ def find_parts(audio_path_or_buffer,
     return parts
 
 
+# ── Phase null (1 kHz track) ───────────────────────────────────────────────
+def _phase_peak(x, fs, f0, w, nf):
+    """Frequency of the spectral line of x nearest f0 (+-3 %), by parabolic interpolation of the log spectrum."""
+    X = np.abs(np.fft.rfft(x * w, nf))
+    fr = np.fft.rfftfreq(nf, 1.0 / fs)
+    m = (fr > 0.97 * f0) & (fr < 1.03 * f0)
+    i = int(np.argmax(np.where(m, X, 0.0)))
+    if i < 1 or i >= len(X) - 1:
+        return float(fr[i])
+    a, b, c = np.log(X[i - 1:i + 2] + 1e-30)
+    den = a - 2 * b + c
+    d = 0.5 * (a - c) / den if abs(den) > 1e-12 else 0.0
+    return float(fr[i] + d * (fr[1] - fr[0]))
+
+
+def _phase_line(x, fs, f, w, t):
+    """Complex amplitude of x at frequency f, time origin at the centre of the window."""
+    return np.sum(x * w * np.exp(-2j * np.pi * f * t))
+
+
+def _zero_crossing(angles, v, ref):
+    """Angle where v changes sign, linear between the two bands; with several crossings the one nearest ref."""
+    idx = np.where(((v[:-1] < 0) & (v[1:] >= 0)) | ((v[:-1] > 0) & (v[1:] <= 0)))[0]
+    if len(idx) == 0:
+        return None
+    zs = [angles[i] - v[i] * (angles[i + 1] - angles[i]) / (v[i + 1] - v[i]) for i in idx]
+    return float(zs[int(np.argmin([abs(z - ref) for z in zs]))])
+
+
+def _axis_deg(r):
+    """Direction (degrees, in the complex plane) of the straight line that the band values r follow."""
+    p = np.c_[np.real(r), np.imag(r)]
+    p = p - p.mean(axis=0)
+    d = np.linalg.svd(p, full_matrices=False)[2][0]
+    return float(np.degrees(np.arctan2(d[1], d[0])))
+
+
+def _oriented_projection(r, axis_deg):
+    """Component of r along the axis, orientated so that it increases with band angle; and the component across it."""
+    z = np.asarray(r) * np.exp(-1j * np.radians(axis_deg))
+    if np.real(z[-1]) < np.real(z[0]):
+        z = -z
+    return np.real(z), np.imag(z)
+
+
+def phase_null(data, fs, bands, angles, f_low, f_high, win_s=1.0, n_boot=300, seed=1):
+    """Null of the vertical (L-R) signal from the PHASE of the f1+f2 sum product ("phase null").
+    The VTA mismatch part of the sum product changes sign at the null; the part due to SRA and tracing does not.
+    The sum product is measured relative to the two tones (complex, in windows of win_s), averaged per band,
+    and the direction along which the band values move with the band angle is found from the data itself
+    (so the phase response of the recording chain drops out). The null is where the component along that
+    direction crosses zero. Meant for the low (1 kHz sum) track, where the SRA term is small.
+    bands: list of (first sample, last sample) per band. Returns dict(ok=..., ...)."""
+    if data.shape[1] < 2:
+        return dict(ok=False, reason="needs a stereo (L and R) recording")
+    n_win = int(win_s * fs)
+    t = (np.arange(n_win) - (n_win - 1) / 2.0) / fs
+    w = np.hanning(n_win)
+    nf = 1 << int(np.ceil(np.log2(4 * n_win)))
+    per_band = []
+    for (s0, s1) in bands:
+        v = 0.5 * (data[s0:s1, 0].astype(np.float64) - data[s0:s1, 1].astype(np.float64))
+        rr = []
+        for i0 in range(0, len(v) - n_win + 1, n_win):
+            seg = v[i0:i0 + n_win]
+            f1 = _phase_peak(seg, fs, f_low, w, nf)
+            f2 = _phase_peak(seg, fs, f_high, w, nf)
+            x1 = _phase_line(seg, fs, f1, w, t)
+            x2 = _phase_line(seg, fs, f2, w, t)
+            xs = _phase_line(seg, fs, f1 + f2, w, t)
+            if abs(x1) < 1e-12 or abs(x2) < 1e-12:
+                continue
+            rr.append(xs * np.conj(x1) * np.conj(x2) / (abs(x1) ** 2 * abs(x2)))
+        if len(rr) < 3:
+            return dict(ok=False, reason="a band is too short for the phase measurement")
+        per_band.append(np.array(rr))
+    angles = np.asarray(angles, dtype=float)
+    r = np.array([b.mean() for b in per_band])
+    ax = _axis_deg(r)
+    vta_part, other_part = _oriented_projection(r, ax)
+    ref = float(angles[int(np.argmin(np.abs(r)))])
+    null = _zero_crossing(angles, vta_part, ref)
+    if null is None:
+        return dict(ok=False, reason="the VTA part of the sum product does not change sign within the bands")
+    rng = np.random.default_rng(seed)
+    zs = []
+    for _ in range(n_boot):
+        rb = np.array([b[rng.integers(0, len(b), len(b))].mean() for b in per_band])
+        a_b = _axis_deg(rb)
+        z = _zero_crossing(angles, _oriented_projection(rb, a_b)[0], null)
+        if z is not None:
+            zs.append(z)
+    sd = float(np.std(zs)) if len(zs) > 20 else float('nan')
+    return dict(ok=True, null=float(null), sd=sd, axis=float(ax), vta_part=100.0 * vta_part,
+                other_part=100.0 * other_part, n_windows=int(sum(len(b) for b in per_band)))
+
+
 def analyse(audio_path_or_buffer,
             band_angles=None,
             f_low_nom=DEFAULT_F_LOW_NOM,
@@ -556,6 +653,20 @@ def analyse(audio_path_or_buffer,
     _log(f"Parabolic VTA  : {vta_interp:.1f} deg")
     _log(f"DIN 45 452 VTA : {vta_din:.1f} deg")
 
+    # ── Phase null (only on the low, 1 kHz sum track) ──────────────────────
+    if f_sum < 2200.0:
+        try:
+            _bs = [(int((r['t0'] + skip_edges) * fs), int((r['t1'] - skip_edges) * fs)) for r in results]
+            phase = phase_null(data, fs, _bs, angles, f_low, f_high)
+        except Exception as e:                              # never let the extra method break the main result
+            phase = dict(ok=False, reason=f"phase method failed: {e}")
+    else:
+        phase = dict(ok=False, reason="only used on the 1 kHz track (at 5 kHz the SRA term is too large to separate)")
+    if phase['ok']:
+        _log(f"Phase null     : {phase['null']:.2f} deg (+-{phase['sd']:.2f}, axis {phase['axis']:.0f} deg)")
+    else:
+        _log(f"Phase null     : not available ({phase['reason']})")
+
     return {
         'results':      results,
         'angles':       angles,
@@ -578,4 +689,5 @@ def analyse(audio_path_or_buffer,
         'fs':           fs,
         'n_bands':      n_bands,
         'n_ch':         n_ch,
+        'phase':        phase,
     }

@@ -601,13 +601,21 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
     kmode, kval = f"nullmode_{tag}", f"nullval_{tag}"
     st.session_state.setdefault(kmode, "DIN 45 452")
     st.session_state.setdefault(kval, float(round(res['vta_din'], 2)))
-    sel = st.radio("Null used for the SRA calculation", ["DIN 45 452", "Parabolic", "Manual"], horizontal=True,
+    ph = res.get('phase') or dict(ok=False, reason="not available")
+    opts = ["DIN 45 452", "Parabolic", "Manual"] + (["Phase null"] if ph['ok'] else [])
+    if st.session_state.get(kmode) not in opts:
+        st.session_state[kmode] = "DIN 45 452"
+    sel = st.radio("Null used for the SRA calculation", opts, horizontal=True,
                    key=kmode, help="The DIN interpolation and the parabola can both miss when the null is very sharp or "
-                                   "the curve is asymmetric. Choose Manual and type the angle you read from the plot.")
+                                   "the curve is asymmetric. Choose Manual and type the angle you read from the plot. "
+                                   "Phase null (1 kHz track only) is the angle where the VTA part of the distortion "
+                                   "crosses zero, see the note below the plot.")
     if sel == "Manual":
         null_used = float(st.number_input("Manual null (\u00b0)", 3.0, 40.0, step=0.05, format="%.2f", key=kval))
     elif sel == "Parabolic":
         null_used = float(res['vta_interp'])
+    elif sel == "Phase null":
+        null_used = float(ph['null'])
     else:
         null_used = float(res['vta_din'])
     st.session_state.setdefault("nulls", {})[int(round(res['f_sum'] / 100.0))] = dict(
@@ -616,10 +624,24 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
         angles=[float(r['angle']) for r in res['results']],
         im=[100.0 * 10 ** (r['rel_avg'] / 20.0) for r in res['results']])
 
-    c1, c2, c3 = st.columns(3)
+    if ph['ok']:
+        c1, c2, c3, c4 = st.columns(4)
+    else:
+        c1, c2, c3 = st.columns(3)
     c1.metric("DIN 45 452 VTA", f"{res['vta_din']:.1f}\u00b0")
     c2.metric("Parabolic VTA", f"{res['vta_interp']:.1f}\u00b0")
     c3.metric("Minimum band", f"{res['vta_band']}\u00b0")
+    if ph['ok']:
+        _pd = ph['null'] - res['vta_din']
+        c4.metric("Phase null", f"{ph['null']:.1f}\u00b0",
+                  f"{_pd:+.1f}\u00b0 vs DIN" + (f", \u00b1{ph['sd']:.1f}\u00b0" if ph['sd'] == ph['sd'] else ""),
+                  delta_color="off",
+                  help="Where the VTA part of the intermodulation crosses zero, found from the phase of the f1+f2 "
+                       "product. 1 kHz track only. The scatter is from the spread between the 1-second windows.")
+        if abs(_pd) > 1.0:
+            st.warning(f"The phase null ({ph['null']:.1f}\u00b0) and the DIN null ({res['vta_din']:.1f}\u00b0) differ by "
+                       f"{abs(_pd):.1f}\u00b0. The IM minimum is then broad or asymmetric, or the SRA / tracing part is "
+                       f"large. Look at the plot and the per-band table before trusting either.")
 
     _dev_lo = abs(res['f_low']  / f_low_nom  - 1) * 100
     _dev_hi = abs(res['f_high'] / f_high_nom - 1) * 100
@@ -645,7 +667,17 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
         fig.axes[0].axvline(null_used, color='#ff8c00', lw=1.8, ls='--', zorder=7)
         fig.axes[0].text(null_used, fig.axes[0].get_ylim()[1], f" {sel.lower()} null {null_used:.2f}\u00b0 (used for SRA)",
                          color='#ff8c00', va='top', ha='left', fontsize=9, zorder=7)
+    if ph['ok']:
+        fig.axes[0].axvline(ph['null'], color='#e040fb', lw=1.4, ls='-.', zorder=6)
+        fig.axes[0].text(ph['null'], fig.axes[0].get_ylim()[0], f" phase null {ph['null']:.1f}\u00b0", color='#e040fb',
+                         va='bottom', ha='left', fontsize=9, zorder=7)
     st.pyplot(fig, width='stretch')
+    if ph['ok']:
+        st.caption("Phase null: the distortion product f1+f2 has a part that reverses sign when the cartridge VTA passes "
+                   "the recording angle (the VTA mismatch) and a part that does not (tracing and SRA). The phase null is "
+                   "the angle where the reversing part is zero. It is found from the vertical (L\u2212R) signal, with the "
+                   "direction of the reversing part taken from the data, so RIAA or other filtering in the recording "
+                   "chain does not matter. Used for the 1 kHz track only.")
 
     with st.expander("Per-band measurement table"):
         _t = _hz_label(res['f_low'])
@@ -660,7 +692,9 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
                 "rel L (dB)":    round(r["rel_L"], 1),
                 "rel R (dB)":    round(r["rel_R"], 1),
                 "rel avg (dB)":  round(r["rel_avg"], 1),
-            } for r in res["results"]],
+                **({"phase: VTA part (%)": round(float(ph['vta_part'][k_]), 3),
+                    "phase: SRA/tracing part (%)": round(float(ph['other_part'][k_]), 3)} if ph['ok'] else {}),
+            } for k_, r in enumerate(res["results"])],
             width='stretch', hide_index=True,
         )
 

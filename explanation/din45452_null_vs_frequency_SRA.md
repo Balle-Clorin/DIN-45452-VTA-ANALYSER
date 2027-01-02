@@ -18,6 +18,8 @@ Each band of the record carries two tones (Part II: 370 + 630 Hz, Part I: 1850 +
 
 
 
+**Phase null (1 kHz track only).** The IM minimum is not the only way to find the null. The f1+f2 product has a part that reverses sign when the cartridge VTA passes the recording angle, and a part from SRA and tracing that does not. The app measures the product with its phase, relative to the two tones, from the vertical (L−R) signal. It then takes the direction along which the bands move in the complex plane from the data itself, so the phase response of the recording chain drops out, and finds the angle where the reversing part is zero. On the 1 kHz track, where the SRA part is small, this agrees with the DIN null to a few tenths of a degree on three recordings, and it is shown as a fourth value *Phase null*. It can be chosen as the 1 kHz null for the SRA calculation. It is not used on the 5 kHz track: there the SRA part is large, a small error in the direction moves the result by degrees, and the direction cannot be calibrated from the recording.
+
 ## 3. The groove model
 
 The model is the one in my SRA/VTA emulator. Each groove wall is a plane at 45°. The stylus is rigid, with a 2.5 µm ridge radius across the groove and a contact line of length L along the wall (about 38 µm for a MicroRidge or MicroLine). At every instant the stylus sits at the lowest point it can reach without penetrating the wall. Two errors are included, both in the exact tangent form (cartridge minus cut):
