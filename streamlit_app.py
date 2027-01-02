@@ -56,7 +56,7 @@ DIM   = '#aaaaaa'
 
 
 def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
-                 f_low_nom: float, f_high_nom: float, record_name: str):
+                 f_low_nom: float, f_high_nom: float, record_name: str, phase_panel: bool = False):
     angles     = res['angles']
     rel_L      = res['rel_L']
     rel_R      = res['rel_R']
@@ -66,7 +66,13 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
     ang_fine = np.linspace(angles[0], angles[-1], 200)
     fit_fine = parabola_curve(ang_fine, fit_coeffs)
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    if phase_panel:
+        fig = plt.figure(figsize=(16.5, 7.2))
+        _gs = fig.add_gridspec(1, 2, width_ratios=[3, 2], wspace=0.2)
+        ax, ax_ph = fig.add_subplot(_gs[0]), fig.add_subplot(_gs[1])
+    else:
+        fig, ax = plt.subplots(figsize=(10, 6.6))
+        ax_ph = None
     fig.patch.set_facecolor(DARK)
     ax.set_facecolor(DARK)
     ax.grid(True, color='#333355', linewidth=0.5, linestyle='--', alpha=0.6)
@@ -116,7 +122,9 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
                  color=GREY, fontsize=9, pad=4)
 
     plt.tight_layout()
-    plt.subplots_adjust(bottom=0.22)
+    plt.subplots_adjust(bottom=0.34 if ax_ph is not None else 0.30)
+    if ax_ph is not None:
+        _draw_phase_panel(ax_ph, res, record_name)
 
     vta_din    = res['vta_din']
     vta_interp = res['vta_interp']
@@ -128,8 +136,10 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
     formula    = (f'{delta_A:.0f}\u00b0 {sign_str} 4\u00b0\u00d7'
                   f'({level_A:.4f} / ({level_A:.4f} + {level_B:.4f}))')
 
+    has_ph = ax_ph is not None
+    strip_h = 0.20 if has_ph else 0.13
     strip_bg = FancyBboxPatch(
-        (0.04, 0.03), 0.92, 0.13,
+        (0.04, 0.03), 0.92, strip_h,
         boxstyle='round,pad=0.01',
         linewidth=1.5, edgecolor='#444466',
         facecolor='#0d1b2a', alpha=0.95,
@@ -138,7 +148,7 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
     fig.add_artist(strip_bg)
 
     LX, VX = 0.38, 0.41
-    Y1, Y2 = 0.155, 0.068
+    Y1, Y2 = (0.195, 0.065) if has_ph else (0.155, 0.068)
 
     fig.text(LX, Y1, 'DIN 45 452 VTA :', ha='right', va='center',
               transform=fig.transFigure, fontsize=11, fontweight='bold',
@@ -147,6 +157,14 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
               transform=fig.transFigure, fontsize=16, fontweight='bold',
               color=GOLD, fontfamily='monospace', zorder=6)
 
+    if has_ph:
+        fig.text(LX, (Y1 + Y2) / 2, 'Phase null VTA :', ha='right', va='center',
+                  transform=fig.transFigure, fontsize=11, fontweight='bold',
+                  color=WHITE, fontfamily='monospace', zorder=6)
+        fig.text(VX, (Y1 + Y2) / 2, f"{res['phase']['null']:.1f}\u00b0", ha='left', va='center',
+                  transform=fig.transFigure, fontsize=16, fontweight='bold',
+                  color='#e040fb', fontfamily='monospace', zorder=6)
+
     fig.text(LX, Y2, 'Parabolic VTA  :', ha='right', va='center',
               transform=fig.transFigure, fontsize=11, fontweight='bold',
               color=WHITE, fontfamily='monospace', zorder=6)
@@ -154,7 +172,7 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
               transform=fig.transFigure, fontsize=16, fontweight='bold',
               color=CYAN, fontfamily='monospace', zorder=6)
 
-    fig.text(0.56, 0.112, '\u2502', ha='center', va='center',
+    fig.text(0.56, (Y1 + Y2) / 2, '\u2502', ha='center', va='center',
               transform=fig.transFigure, fontsize=28, color='#444466', zorder=6)
 
     RX = 0.60
@@ -177,14 +195,12 @@ def plot_results(res: dict, plot_title: str, description: str, wav_name: str,
     return fig
 
 
-def plot_phase_null(res: dict, record_name: str):
-    """The signed VTA part of the f1+f2 product against band angle; it crosses zero at the phase null."""
+def _draw_phase_panel(ax, res: dict, record_name: str):
+    """Right-hand panel: the signed VTA part of the f1+f2 product against band angle; zero at the phase null."""
     ph = res['phase']
     angles = np.asarray(res['angles'], dtype=float)
     vp = np.asarray(ph['vta_part'], dtype=float)
     YEL, MAG = '#e8a317', '#e040fb'
-    fig, ax = plt.subplots(figsize=(6.2, 6))
-    fig.patch.set_facecolor(DARK)
     ax.set_facecolor(DARK)
     ax.grid(True, color='#333355', linewidth=0.5, linestyle='--', alpha=0.6)
     ax.set_axisbelow(True)
@@ -208,10 +224,7 @@ def plot_phase_null(res: dict, record_name: str):
     for sp in ax.spines.values():
         sp.set_color('#444466')
     ax.legend(loc='upper left', framealpha=0.25, facecolor=DARK, edgecolor='#555577', labelcolor=LIGHT, fontsize=9)
-    fig.suptitle('Phase null curve', color=LIGHT, fontsize=14, fontweight='bold', y=0.97)
-    ax.set_title(f"{record_name}  \u2014  crosses zero at the phase null", color=GREY, fontsize=9, pad=4)
-    plt.tight_layout()
-    return fig
+    ax.set_title('Phase null curve: crosses zero at the phase null', color=LIGHT, fontsize=12, fontweight='bold', pad=8)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -699,7 +712,8 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
 
     fig = plot_results(res, plot_title="DIN 45 452 \u2014 VTA Intermodulation Curve",
                         description=description, wav_name=uploaded.name,
-                        f_low_nom=f_low_nom, f_high_nom=f_high_nom, record_name=record_name)
+                        f_low_nom=f_low_nom, f_high_nom=f_high_nom, record_name=record_name,
+                        phase_panel=bool(ph['ok']))
     if sel != "DIN 45 452":
         fig.axes[0].axvline(null_used, color='#ff8c00', lw=1.8, ls='--', zorder=7)
         fig.axes[0].text(null_used, fig.axes[0].get_ylim()[1], f" {sel.lower()} null {null_used:.2f}\u00b0 (used for SRA)",
@@ -708,14 +722,7 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
         fig.axes[0].axvline(ph['null'], color='#e040fb', lw=1.4, ls='-.', zorder=6)
         fig.axes[0].text(ph['null'], fig.axes[0].get_ylim()[0], f" phase null {ph['null']:.1f}\u00b0", color='#e040fb',
                          va='bottom', ha='left', fontsize=9, zorder=7)
-    if ph['ok']:
-        fig_ph = plot_phase_null(res, record_name)
-        col_l, col_r = st.columns([3, 2])
-        col_l.pyplot(fig, width='stretch')
-        col_r.pyplot(fig_ph, width='stretch')
-    else:
-        fig_ph = None
-        st.pyplot(fig, width='stretch')
+    st.pyplot(fig, width='stretch')
     if ph['ok']:
         st.caption("Phase null: the distortion product f1+f2 has a part that reverses sign when the cartridge VTA passes "
                    "the recording angle (the VTA mismatch) and a part that does not (tracing and SRA). The phase null is "
@@ -753,13 +760,6 @@ def render_result(res, log_lines, f_low_nom, f_high_nom, record_name, tag):
     st.download_button("Download plot as PNG", data=png_buf.getvalue(),
                         file_name=f"din45452_vta_curve_{int(round(res['f_sum']))}Hz.png", mime="image/png",
                         key=f"png_{tag}")
-    if fig_ph is not None:
-        ph_buf = io.BytesIO()
-        fig_ph.savefig(ph_buf, format="png", dpi=150, bbox_inches="tight", facecolor=fig_ph.get_facecolor())
-        plt.close(fig_ph)
-        st.download_button("Download phase null plot as PNG", data=ph_buf.getvalue(),
-                           file_name=f"din45452_phase_null_{int(round(res['f_sum']))}Hz.png", mime="image/png",
-                           key=f"pngph_{tag}")
 
 
 if auto:
