@@ -132,9 +132,9 @@ def harmonic2_percent(f, vta, sra, cut_vta, cut_sra=92.0, L=38.0, r=2.5, rad_mm=
     return 100.0 * s[int(round(2 * f * T))] / s[int(round(f * T))]
 
 
-SIM_MODES = {"vertical": "Vertical (L = \u2212R, DIN test record)",
+SIM_MODES = {"vertical": "Vertical (L \u2212 R, DIN test record)",
              "right": "One channel only (stereo-like, right channel)",
-             "lateral": "Mono lateral (L = R)"}
+             "lateral": "Mono lateral (L + R)"}
 
 
 def _wall_paths(mode, tones, vta, sra, cut_vta, cut_sra, L, r, rad_mm, v_cms, g, nmul, S=17, E=41):

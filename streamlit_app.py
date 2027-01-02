@@ -503,7 +503,7 @@ def show_simulation():
         "tone. Right: the DIN intermodulation product f1+f2 relative to f1 (f2/f1 = 630/370) against the sum frequency."
     )
     mode = st.selectbox("Signal", list(SIM_MODES), format_func=lambda k: SIM_MODES[k], key="sim_mode",
-                        help="Vertical: the DIN 45 452 test bands. One channel only: a stereo-like signal. Mono lateral: L = R.")
+                        help="Vertical: the DIN 45 452 test bands. One channel only: a stereo-like signal. Mono lateral: L + R.")
     defaults = [(True, 0.0, 0.0), (True, 2.0, 2.0), (True, 6.0, 3.0), (True, 6.0, 0.0), (True, 0.0, 6.0)]
     combos = []
     cols = st.columns(5)
