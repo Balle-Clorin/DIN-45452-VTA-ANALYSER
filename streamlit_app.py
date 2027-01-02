@@ -470,24 +470,27 @@ def run_distortion(vta_err, sra_err, freqs, rad_mm, v_cms, L, r, mode="vertical"
 
 
 STYLUS_PRESETS = {
-    "Line contact (MicroLine, MicroRidge, Fine Line)": (38.0, 2.5),
+    "Line contact": (38.0, 2.5),
+    "MicroRidge": (38.0, 2.5),
+    "MicroLine": (38.0, 2.5),
+    "Fine Line": (38.0, 2.5),
     "Shibata type": (25.0, 4.0),
-    "Elliptical 0.2 x 0.7 mil": (5.0, 5.1),
-    "Elliptical 0.3 x 0.7 mil": (5.0, 7.6),
+    "Elliptical 0.2 x 0.7": (5.0, 5.1),
+    "Elliptical 0.3 x 0.7": (5.0, 7.6),
     "Conical 0.5 mil": (1.0, 12.7),
     "Conical 0.7 mil": (1.0, 17.8),
     "Custom": None,
 }
 
 
-def _sim_preset():
-    v = STYLUS_PRESETS.get(st.session_state.get("sim_stylus"))
+def _sim_preset(k):
+    v = STYLUS_PRESETS.get(st.session_state.get(f"sim_st{k}"))
     if v:
-        st.session_state["sim_L"], st.session_state["sim_r"] = float(v[0]), float(v[1])
+        st.session_state[f"sim_L{k}"], st.session_state[f"sim_r{k}"] = float(v[0]), float(v[1])
 
 
-def _sim_custom():
-    st.session_state["sim_stylus"] = "Custom"
+def _sim_custom(k):
+    st.session_state[f"sim_st{k}"] = "Custom"
 
 
 def show_simulation():
@@ -507,22 +510,23 @@ def show_simulation():
     for k, (c, (on0, v0, s0)) in enumerate(zip(cols, defaults)):
         with c:
             on = st.checkbox(f"Curve {k + 1}", value=on0, key=f"sim_on{k}")
+            st.selectbox("Stylus", list(STYLUS_PRESETS), key=f"sim_st{k}", on_change=_sim_preset, args=(k,),
+                         help="Choosing a type fills in typical L and r for it; you can edit them (then it says Custom).")
             ve = st.number_input("VTA error (\u00b0)", -15.0, 15.0, v0, 0.5, key=f"sim_v{k}")
             se = st.number_input("SRA error (\u00b0)", -15.0, 15.0, s0, 0.5, key=f"sim_s{k}")
+            cl, cr = st.columns(2)
+            Lk = cl.number_input("L (\u00b5m)", 0.5, 100.0, 38.0, 0.5, key=f"sim_L{k}", on_change=_sim_custom, args=(k,),
+                                 help="Effective contact length along the groove wall (vertical direction).")
+            rk = cr.number_input("r (\u00b5m)", 1.5, 25.0, 2.5, 0.1, key=f"sim_r{k}", on_change=_sim_custom, args=(k,),
+                                 help="Tracing radius across the contact.")
             if on:
-                combos.append((float(ve), float(se)))
+                combos.append((float(ve), float(se), float(Lk), float(rk), st.session_state.get(f"sim_st{k}", "Custom")))
     o1, o2 = st.columns(2)
     ylog = o1.checkbox("Logarithmic distortion axis", value=False, key="sim_ylog")
-    with o2.expander("Groove and stylus settings"):
+    with o2.expander("Groove settings and typical stylus values"):
         g1, g2 = st.columns(2)
         rad = g1.number_input("Groove radius (mm)", 50.0, 150.0, 120.0, 5.0, key="sim_rad")
         vel = g2.number_input("Peak velocity per tone (cm/s)", 0.5, 15.0, 3.8, 0.1, key="sim_vel")
-        st.selectbox("Stylus type (fills in L and r)", list(STYLUS_PRESETS), key="sim_stylus", on_change=_sim_preset)
-        g3, g4 = st.columns(2)
-        Ls = g3.number_input("Contact line length L (\u00b5m)", 0.5, 100.0, 38.0, 0.5, key="sim_L", on_change=_sim_custom,
-                             help="Effective length of the contact along the groove wall, in the vertical direction.")
-        rs = g4.number_input("Ridge radius r (\u00b5m)", 1.5, 25.0, 2.5, 0.1, key="sim_r", on_change=_sim_custom,
-                             help="Tracing radius across the contact: the radius that the groove modulation is traced with.")
         st.markdown(
             "**Typical values** (effective, approximate; the manufacturer's data give the tip radii, not L)\n\n"
             "| Stylus | L (\u00b5m) | r (\u00b5m) |\n|---|---|---|\n"
@@ -539,11 +543,17 @@ def show_simulation():
         st.info("Tick at least one curve.")
         return
     curves = []
+    mixed = len({(c[2], c[3]) for c in combos}) > 1
     with st.spinner("Simulating..."):
-        for ve, se in combos:
-            h, i = run_distortion(ve, se, tuple(SIM_FREQS), float(rad), float(vel), float(Ls), float(rs), mode)
-            curves.append(dict(label=f"VTA error {ve:g}\u00b0, SRA error {se:g}\u00b0", hd2=h, imd=i))
-    setup = (f"groove model: rigid stylus, contact line {Ls:g} \u00b5m, ridge {rs:g} \u00b5m, groove radius {rad:g} mm, "
+        for ve, se, Lk, rk, stype in combos:
+            h, i = run_distortion(ve, se, tuple(SIM_FREQS), float(rad), float(vel), Lk, rk, mode)
+            lab = f"VTA error {ve:g}\u00b0, SRA error {se:g}\u00b0"
+            if mixed:
+                lab += f", {stype.lower()}" if stype != "Custom" else f", L {Lk:g} r {rk:g}"
+            curves.append(dict(label=lab, hd2=h, imd=i))
+    sty = (f"contact line {combos[0][2]:g} \u00b5m, ridge {combos[0][3]:g} \u00b5m" if not mixed
+           else "stylus per curve, see legend (L and r set for each curve)")
+    setup = (f"groove model: rigid stylus, {sty}, groove radius {rad:g} mm, "
              f"{vel:g} cm/s peak per tone, signal: {SIM_MODES[mode].split(' (')[0].lower()}, right channel; cut VTA 15\u00b0, cut SRA 91\u00b0 assumed")
     fig = plot_distortion(list(SIM_FREQS), curves, ylog=bool(ylog), setup=setup)
     st.pyplot(fig, width='stretch')
