@@ -343,8 +343,10 @@ def sra_section():
     d2.caption("The cartridge VTA (on the scale of the band angles) is fitted together with the SRA error from the "
                "two nulls. It is a result, not an input (see the metrics below).")
     L = d3.number_input("Contact line length L (\u00b5m)", 4.0, 60.0, 38.0, 1.0, key="sra_L",
-                         help="MicroRidge/MicroLine about 38 \u00b5m, elliptical about 5 to 10, conical 0.")
-    r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sra_r")
+                         help="MicroRidge/MicroLine about 38 \u00b5m, Shibata about 25. The SRA calculation needs a "
+                              "line-contact stylus: with an elliptical or conical tip the null shift is too small and the "
+                              "result is unreliable.")
+    r_t = d4.number_input("Ridge radius r (\u00b5m)", 1.5, 6.0, 2.5, 0.1, key="sra_r")
     rad, vel = None, 3.8
     st.caption("Groove radius of each test band (142 to 129 mm on the 5 kHz track, 116 to 103 mm on the 1 kHz track) and "
                "peak velocity 3.8 cm/s are built in for the DIN 45 452 record.")
@@ -467,6 +469,27 @@ def run_distortion(vta_err, sra_err, freqs, rad_mm, v_cms, L, r, mode="vertical"
     return distortion_vs_frequency(vta_err, sra_err, list(freqs), rad_mm=rad_mm, v_cms=v_cms, L=L, r=r, mode=mode)
 
 
+STYLUS_PRESETS = {
+    "Line contact (MicroLine, MicroRidge, Fine Line)": (38.0, 2.5),
+    "Shibata type": (25.0, 4.0),
+    "Elliptical 0.2 x 0.7 mil": (5.0, 5.1),
+    "Elliptical 0.3 x 0.7 mil": (5.0, 7.6),
+    "Conical 0.5 mil": (1.0, 12.7),
+    "Conical 0.7 mil": (1.0, 17.8),
+    "Custom": None,
+}
+
+
+def _sim_preset():
+    v = STYLUS_PRESETS.get(st.session_state.get("sim_stylus"))
+    if v:
+        st.session_state["sim_L"], st.session_state["sim_r"] = float(v[0]), float(v[1])
+
+
+def _sim_custom():
+    st.session_state["sim_stylus"] = "Custom"
+
+
 def show_simulation():
     """Optional simulation: 2nd harmonic and DIN IM distortion against frequency for chosen VTA / SRA errors."""
     st.header("Simulation: distortion against frequency")
@@ -494,9 +517,24 @@ def show_simulation():
         g1, g2 = st.columns(2)
         rad = g1.number_input("Groove radius (mm)", 50.0, 150.0, 120.0, 5.0, key="sim_rad")
         vel = g2.number_input("Peak velocity per tone (cm/s)", 0.5, 15.0, 3.8, 0.1, key="sim_vel")
+        st.selectbox("Stylus type (fills in L and r)", list(STYLUS_PRESETS), key="sim_stylus", on_change=_sim_preset)
         g3, g4 = st.columns(2)
-        Ls = g3.number_input("Contact line length L (\u00b5m)", 0.0, 60.0, 38.0, 1.0, key="sim_L")
-        rs = g4.number_input("Ridge radius r (\u00b5m)", 1.5, 3.0, 2.5, 0.1, key="sim_r")
+        Ls = g3.number_input("Contact line length L (\u00b5m)", 0.5, 100.0, 38.0, 0.5, key="sim_L", on_change=_sim_custom,
+                             help="Effective length of the contact along the groove wall, in the vertical direction.")
+        rs = g4.number_input("Ridge radius r (\u00b5m)", 1.5, 25.0, 2.5, 0.1, key="sim_r", on_change=_sim_custom,
+                             help="Tracing radius across the contact: the radius that the groove modulation is traced with.")
+        st.markdown(
+            "**Typical values** (effective, approximate; the manufacturer's data give the tip radii, not L)\n\n"
+            "| Stylus | L (\u00b5m) | r (\u00b5m) |\n|---|---|---|\n"
+            "| MicroLine / MicroRidge / Fine Line | 30\u201340 | 2\u20133 |\n"
+            "| Shibata type | 20\u201330 | 3\u20135 |\n"
+            "| Elliptical, 0.2 x 0.7 mil | about 5 | 5 |\n"
+            "| Elliptical, 0.3 x 0.7 mil | about 5 | 7.6 |\n"
+            "| Conical 0.5 mil | about 1 | 12.7 |\n"
+            "| Conical 0.7 mil | about 1 | 17.8 |\n\n"
+            "r is the small radius of an elliptical tip (0.3 mil = 7.6 \u00b5m) or the tip radius of a conical one "
+            "(0.7 mil = 17.8 \u00b5m). A rounded tip has almost no contact line, so an SRA error does little, but the "
+            "tracing distortion is larger.")
     if not combos:
         st.info("Tick at least one curve.")
         return
